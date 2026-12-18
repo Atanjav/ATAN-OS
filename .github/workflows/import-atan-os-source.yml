@@ -177,7 +177,7 @@ permissions:\n  contents: read\n' target/.github/workflows/atan-os-arm64.yml
           IGNORE
 
           # Fail closed if obvious credentials or private keys are present.
-          if grep -RIlE --exclude='*.webp' --exclude='*.png' --exclude='*.jpg' --exclude='*.jpeg' --exclude='*.gif' --exclude='*.ico' --exclude='*.ttf' --exclude='*.woff*'             '-----BEGIN ([A-Z ]+ )?PRIVATE KEY-----|gh[pousr]_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{30,}'             target/ATAN-OS target/ATAN-OS-APP; then
+          if grep -RIlE --exclude='*.webp' --exclude='*.png' --exclude='*.jpg' --exclude='*.jpeg' --exclude='*.gif' --exclude='*.ico' --exclude='*.ttf' --exclude='*.woff*' -- '-----BEGIN ([A-Z ]+ )?PRIVATE KEY-----|gh[pousr]_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{30,}'             target/ATAN-OS target/ATAN-OS-APP; then
             echo "Potential credential detected; import stopped. Review filenames above."
             exit 1
           fi
