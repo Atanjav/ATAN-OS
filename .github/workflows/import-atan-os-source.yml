@@ -147,7 +147,7 @@ p = Path('target/.github/workflows/atan-os-arm64.yml')
 lines = p.read_text().splitlines()
 i = 1 if lines and lines[0].startswith('name:') else 0
 lines[i:i] = ['', 'permissions:', '  contents: read']
-p.write_text('\\n'.join(lines) + '\\n')
+p.write_text('\n'.join(lines) + '\n')
 PY
             fi
           fi
