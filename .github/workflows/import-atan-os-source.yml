@@ -141,8 +141,14 @@ jobs:
           if [[ -f source/.github/workflows/atan-os-arm64.yml ]]; then
             cp source/.github/workflows/atan-os-arm64.yml target/.github/workflows/atan-os-arm64.yml
             if ! grep -q '^permissions:' target/.github/workflows/atan-os-arm64.yml; then
-              sed -i '1a\
-permissions:\n  contents: read\n' target/.github/workflows/atan-os-arm64.yml
+              python3 - <<'PY'
+from pathlib import Path
+p = Path('target/.github/workflows/atan-os-arm64.yml')
+lines = p.read_text().splitlines()
+i = 1 if lines and lines[0].startswith('name:') else 0
+lines[i:i] = ['', 'permissions:', '  contents: read']
+p.write_text('\\n'.join(lines) + '\\n')
+PY
             fi
           fi
 
