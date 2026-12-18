@@ -1,0 +1,204 @@
+name: Import ATAN OS source from private repository
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  import-source:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out public destination
+        uses: actions/checkout@v4
+        with:
+          path: target
+
+      - name: Check out selected ATAN OS source branch
+        uses: actions/checkout@v4
+        with:
+          repository: Atanjav/atan-done-android
+          ref: feature/atan-so-separation
+          token: ${{ secrets.SOURCE_REPO_READ_TOKEN }}
+          path: source
+          persist-credentials: false
+
+      - name: Validate and stage ATAN OS directories
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -d source/ATAN-OS
+          test -d source/ATAN-OS-APP
+          mkdir -p target/docs/archived-workflows-2026-12-18/original-workflows
+          mkdir -p target/.github/workflows
+
+          # Preserve the original release/signing workflows outside active CI.
+          for f in atan-so-android.yml build-atan-os-qemu-android.yml verify-atan-os-signing-key.yml atan-os-api-tests.yml atan-os-arm64.yml; do
+            if [[ -f "source/.github/workflows/$f" ]]; then
+              cp "source/.github/workflows/$f" "target/docs/archived-workflows-2026-12-18/original-workflows/$f"
+            fi
+          done
+
+          # Import only ATAN OS source, not ATAN DONE or unrelated root files.
+          rm -rf target/ATAN-OS target/ATAN-OS-APP
+          cp -a source/ATAN-OS target/
+          cp -a source/ATAN-OS-APP target/
+          if [[ -d source/docs ]]; then
+            mkdir -p target/docs
+            cp -a source/docs/. target/docs/
+          fi
+
+          # Remove generated outputs, local settings, packages, and signing files.
+          find target/ATAN-OS target/ATAN-OS-APP -type d \( -name build -o -name .gradle \) -prune -exec rm -rf {} +
+          find target/ATAN-OS target/ATAN-OS-APP -type f \( -name '*.apk' -o -name '*.aab' -o -name '*.jks' -o -name '*.keystore' -o -name '*.p12' -o -name '*.pfx' -o -name local.properties -o -name '.env' \) -delete
+
+          # Install reviewed public-safe CI definitions.
+          cat > target/.github/workflows/atan-os-api-tests.yml <<'YAML'
+          name: ATAN OS API Tests
+          on:
+            push:
+              branches: [main]
+              paths:
+                - "ATAN-OS/server/**"
+                - "ATAN-OS-APP/ATAN-SERVER/**"
+                - ".github/workflows/atan-os-api-tests.yml"
+            pull_request:
+              paths:
+                - "ATAN-OS/server/**"
+                - "ATAN-OS-APP/ATAN-SERVER/**"
+                - ".github/workflows/atan-os-api-tests.yml"
+            workflow_dispatch:
+          permissions:
+            contents: read
+          jobs:
+            api-tests:
+              runs-on: ubuntu-latest
+              steps:
+                - uses: actions/checkout@v4
+                - uses: actions/setup-python@v5
+                  with:
+                    python-version: "3.12"
+                - name: Test ATAN server
+                  working-directory: ATAN-OS/server
+                  run: python -m unittest discover -s tests -v
+                - name: Test ATAN server in app source
+                  working-directory: ATAN-OS-APP/ATAN-SERVER
+                  run: python -m unittest discover -s tests -v
+          YAML
+
+          cat > target/.github/workflows/atan-so-android.yml <<'YAML'
+          name: ATAN SO Android CI
+          on:
+            push:
+              branches: [main]
+              paths:
+                - "ATAN-OS-APP/**"
+                - ".github/workflows/atan-so-android.yml"
+            pull_request:
+              paths:
+                - "ATAN-OS-APP/**"
+                - ".github/workflows/atan-so-android.yml"
+            workflow_dispatch:
+          permissions:
+            contents: read
+          jobs:
+            android-ci:
+              runs-on: ubuntu-latest
+              steps:
+                - uses: actions/checkout@v4
+                - uses: actions/setup-java@v4
+                  with:
+                    distribution: temurin
+                    java-version: "17"
+                - uses: android-actions/setup-android@v3
+                - name: Install Android SDK packages
+                  run: sdkmanager "platforms;android-35" "build-tools;35.0.0"
+                - name: Set up Gradle 8.9
+                  uses: gradle/actions/setup-gradle@v4
+                  with:
+                    gradle-version: "8.9"
+                    cache-provider: basic
+                - name: Run unit tests
+                  working-directory: ATAN-OS-APP
+                  run: gradle --no-daemon :atan-so:testDebugUnitTest
+                - name: Run lint
+                  working-directory: ATAN-OS-APP
+                  run: gradle --no-daemon :atan-so:lintDebug
+                - name: Build debug APK
+                  working-directory: ATAN-OS-APP
+                  run: gradle --no-daemon :atan-so:assembleDebug
+                - name: Upload debug APK
+                  uses: actions/upload-artifact@v4
+                  with:
+                    name: atan-so-debug
+                    path: ATAN-OS-APP/atan-so/build/outputs/apk/debug/
+                    if-no-files-found: error
+                    retention-days: 7
+          YAML
+
+          # Keep ARM64 workflow only with read-only repository permissions.
+          if [[ -f source/.github/workflows/atan-os-arm64.yml ]]; then
+            cp source/.github/workflows/atan-os-arm64.yml target/.github/workflows/atan-os-arm64.yml
+            if ! grep -q '^permissions:' target/.github/workflows/atan-os-arm64.yml; then
+              sed -i '1a\
+permissions:\n  contents: read\n' target/.github/workflows/atan-os-arm64.yml
+            fi
+          fi
+
+          cat > target/.gitignore <<'IGNORE'
+          .gradle/
+          **/.gradle/
+          **/build/
+          local.properties
+          *.iml
+          *.apk
+          *.aab
+          *.jks
+          *.keystore
+          *.p12
+          *.pfx
+          .env
+          .env.*
+          !.env.example
+          **/secrets/
+          .idea/
+          .vscode/
+          .DS_Store
+          Thumbs.db
+          *.o
+          *.a
+          *.so
+          *.elf
+          *.bin
+          *.img
+          *.iso
+          *.log
+          IGNORE
+
+          # Fail closed if obvious credentials or private keys are present.
+          if grep -RIlE --exclude='*.webp' --exclude='*.png' --exclude='*.jpg' --exclude='*.jpeg' --exclude='*.gif' --exclude='*.ico' --exclude='*.ttf' --exclude='*.woff*'             '-----BEGIN ([A-Z ]+ )?PRIVATE KEY-----|gh[pousr]_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{30,}'             target/ATAN-OS target/ATAN-OS-APP; then
+            echo "Potential credential detected; import stopped. Review filenames above."
+            exit 1
+          fi
+
+          if find target/ATAN-OS target/ATAN-OS-APP -type f \( -name '*.apk' -o -name '*.aab' -o -name '*.jks' -o -name '*.keystore' -o -name '*.p12' -o -name '*.pfx' -o -name local.properties -o -name '.env' \) | grep -q .; then
+            echo "Forbidden generated or signing file remains."
+            exit 1
+          fi
+
+      - name: Commit imported source to public main
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd target
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add README.md .gitignore ATAN-OS ATAN-OS-APP docs .github/workflows
+          if git diff --cached --quiet; then
+            echo "No source changes to publish."
+            exit 0
+          fi
+          git diff --cached --check
+          git commit -m "Publish reviewed ATAN OS source"
+          git push origin HEAD:main
