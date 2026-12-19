@@ -1006,27 +1006,84 @@ public final class KingControlActivity extends Activity {
         hostCountersView.setText(report);
     }
 
-    /** Limited local package-integrity view; this is not a whole-device malware scan. */
+    /** Real local checks for package signing, the pinned TLS gateway and API exposure. */
     private void showProtectionSummary() {
-        String systemPackage = getPackageManager().getLaunchIntentForPackage("org.atanos.system") != null
+        final String systemPackage = getPackageManager().getLaunchIntentForPackage("org.atanos.system") != null
                 ? "org.atanos.system" : "org.atanos.system.test";
-        String systemSignature = packageSignatureSha256(systemPackage);
-        String controlSignature = packageSignatureSha256(getPackageName());
-        boolean signaturesMatch = !systemSignature.startsWith("غير متاح")
+        final String systemSignature = packageSignatureSha256(systemPackage);
+        final String controlSignature = packageSignatureSha256(getPackageName());
+        final boolean signaturesMatch = !systemSignature.startsWith("غير متاح")
                 && !systemSignature.startsWith("تعذر")
                 && systemSignature.equals(controlSignature);
-        String report = "فحص سلامة حزم ATAN المحلية"
-                + "\nحزمة ATAN OS المفحوصة: " + systemPackage
-                + "\nتوقيع تطبيق ATAN OS: " + systemSignature
-                + "\nتوقيع مركز الملك: " + controlSignature
-                + "\nتطابق شهادة التوقيع: " + (signaturesMatch ? "نعم" : "غير مؤكد")
-                + "\n\nحدود الفحص: يقرأ هذا الفحص شهادة توقيع الحزمتين فقط. لا يفحص التطبيقات الأخرى أو ملفاتها، ولا يثبت خلو Android من الهجمات."
-                + "\n\nحالة الحماية الشاملة: غير منفذة بعد. استخدم Google Play Protect وفحوص Android المدمجة لفحص أوسع.";
-        new AlertDialog.Builder(this)
-                .setTitle("مركز الحماية")
-                .setMessage(report)
-                .setPositiveButton("حسناً", null)
-                .show();
+        setStatus("جارٍ فحص التوقيع والاتصال المشفر وإعدادات API...");
+        io.execute(() -> {
+            String tlsFingerprint;
+            try { tlsFingerprint = AtanTlsIdentity.fingerprint(this); }
+            catch (Exception error) { tlsFingerprint = "تعذر قراءة الشهادة: " + safeMessage(error); }
+
+            String gatewayState = "غير متحقق";
+            try {
+                JSONObject health = requestEmbeddedHealth();
+                gatewayState = health.optString("status", "استجابة بلا حالة");
+            } catch (Exception error) {
+                gatewayState = "فشل التحقق: " + safeMessage(error);
+            }
+
+            String apiState = "غير متحقق";
+            try {
+                JSONObject health = request(DEFAULT_API, "GET", "/api/status", null, null);
+                apiState = health.optString("status", "استجابة بلا حالة")
+                        + " — " + health.optString("api_version", "إصدار API غير معلن");
+            } catch (Exception error) {
+                apiState = "فشل التحقق: " + safeMessage(error);
+            }
+
+            String bindHost = "غير متاح";
+            String bindPort = "غير متاح";
+            String networkExposure = "غير متاح";
+            String passwordHash = "غير متاح";
+            String rateLimitStorage = "غير متاح";
+            try {
+                JSONObject config = request(DEFAULT_API, "GET", "/api/v1/admin/config", token, null);
+                JSONObject api = config.optJSONObject("api");
+                JSONObject security = config.optJSONObject("security");
+                bindHost = api == null ? "غير متاح" : api.optString("bind_host", "غير متاح");
+                bindPort = api == null ? "غير متاح" : String.valueOf(api.optInt("port", -1));
+                networkExposure = config.optString("network_exposure", "غير معلن");
+                passwordHash = security == null ? "غير متاح" : security.optString("password_hash", "غير متاح");
+                rateLimitStorage = security == null ? "غير متاح"
+                        : security.optString("login_rate_limit_storage", "غير متاح");
+            } catch (Exception error) {
+                networkExposure = "تعذر قراءة الإعدادات المحمية: " + safeMessage(error);
+            }
+
+            final String report = "مركز الحماية — فحوص ATAN الفعلية"
+                    + "\n\nسلامة التطبيقين:"
+                    + "\nحزمة ATAN OS المفحوصة: " + systemPackage
+                    + "\nتوقيع ATAN OS: " + systemSignature
+                    + "\nتوقيع King Control: " + controlSignature
+                    + "\nتطابق شهادة التوقيع: " + (signaturesMatch ? "نعم" : "غير مؤكد")
+                    + "\n\nاتصال الخادم:"
+                    + "\nشهادة TLS على هذا الجهاز: " + tlsFingerprint
+                    + "\nبوابة HTTPS المثبّتة: " + gatewayState
+                    + "\nATAN Server API: " + apiState
+                    + "\n\nحدود API:"
+                    + "\nعنوان الربط الداخلي: " + bindHost + ":" + bindPort
+                    + "\nنطاق الشبكة: " + networkExposure
+                    + "\nخوارزمية كلمات المرور: " + passwordHash
+                    + "\nتخزين محدد محاولات الدخول: " + rateLimitStorage
+                    + "\n\nحدود الفحص: يتحقق هذا المركز من حزم ATAN وبوابة TLS وإعدادات ATAN Server فقط. لا يفحص كل تطبيقات الهاتف أو ملفات Android، ولا يثبت خلو الجهاز من البرمجيات الخبيثة. استخدم Google Play Protect وفحوص Android المدمجة لفحص أوسع.";
+
+            runOnUiThread(() -> {
+                if (isFinishing()) return;
+                setStatus("اكتمل فحص حماية تطبيقات ATAN واتصال الخادم.");
+                new AlertDialog.Builder(this)
+                        .setTitle("مركز الحماية")
+                        .setMessage(report)
+                        .setPositiveButton("إغلاق", null)
+                        .show();
+            });
+        });
     }
 
     private String packageSignatureSha256(String packageName) {
