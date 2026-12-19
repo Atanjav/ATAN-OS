@@ -1008,13 +1008,15 @@ public final class KingControlActivity extends Activity {
 
     /** Limited local package-integrity view; this is not a whole-device malware scan. */
     private void showProtectionSummary() {
-        String systemSignature = packageSignatureSha256("org.atanos.system");
+        String systemPackage = getPackageManager().getLaunchIntentForPackage("org.atanos.system") != null
+                ? "org.atanos.system" : "org.atanos.system.test";
+        String systemSignature = packageSignatureSha256(systemPackage);
         String controlSignature = packageSignatureSha256(getPackageName());
         boolean signaturesMatch = !systemSignature.startsWith("غير متاح")
                 && !systemSignature.startsWith("تعذر")
                 && systemSignature.equals(controlSignature);
         String report = "فحص سلامة حزم ATAN المحلية"
-                + "\nتوقيع تطبيق ATAN OS: " + systemSignature
+                + "\nحزمة ATAN OS المفحوصة: " + systemPackage\nتوقيع تطبيق ATAN OS: " + systemSignature
                 + "\nتوقيع مركز الملك: " + controlSignature
                 + "\nتطابق شهادة التوقيع: " + (signaturesMatch ? "نعم" : "غير مؤكد")
                 + "\n\nحدود الفحص: يقرأ هذا الفحص شهادة توقيع الحزمتين فقط. لا يفحص التطبيقات الأخرى أو ملفاتها، ولا يثبت خلو Android من الهجمات."
