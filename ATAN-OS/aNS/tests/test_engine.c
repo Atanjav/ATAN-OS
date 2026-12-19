@@ -1,6 +1,7 @@
 #include <ans/engine.h>
 #include <ans/elf_loader.h>
 #include <ans/pl011.h>
+#include <ans/virtio_blk.h>
 
 #include <assert.h>
 #include <stdio.h>
@@ -465,6 +466,193 @@ static void test_pl011_uart_mmio_from_cpu(void)
     ans_machine_destroy(&machine);
 }
 
+struct test_block_backend {
+    uint8_t sectors[4][512];
+    unsigned reads;
+    unsigned writes;
+    unsigned flushes;
+};
+
+static enum ans_status test_block_read(void *context, uint64_t first_sector,
+                                       uint32_t sector_count, void *buffer)
+{
+    struct test_block_backend *disk = (struct test_block_backend *)context;
+    if (disk == NULL || buffer == NULL || sector_count == 0u
+            || first_sector > 4u || sector_count > 4u - first_sector)
+        return ANS_ERR_RANGE;
+    memcpy(buffer, disk->sectors[first_sector], (size_t)sector_count * 512u);
+    ++disk->reads;
+    return ANS_OK;
+}
+
+static enum ans_status test_block_write(void *context, uint64_t first_sector,
+                                        uint32_t sector_count, const void *buffer)
+{
+    struct test_block_backend *disk = (struct test_block_backend *)context;
+    if (disk == NULL || buffer == NULL || sector_count == 0u
+            || first_sector > 4u || sector_count > 4u - first_sector)
+        return ANS_ERR_RANGE;
+    memcpy(disk->sectors[first_sector], buffer, (size_t)sector_count * 512u);
+    ++disk->writes;
+    return ANS_OK;
+}
+
+static enum ans_status test_block_flush(void *context)
+{
+    struct test_block_backend *disk = (struct test_block_backend *)context;
+    if (disk == NULL) return ANS_ERR_ARGUMENT;
+    ++disk->flushes;
+    return ANS_OK;
+}
+
+static void mmio_write32(struct ans_machine *machine, uint64_t address, uint32_t value)
+{
+    assert(ans_guest_memory_write(machine, address, &value, sizeof(value)) == ANS_OK);
+}
+
+static void mmio_read32(struct ans_machine *machine, uint64_t address, uint32_t *value)
+{
+    assert(ans_guest_memory_read(machine, address, value, sizeof(*value)) == ANS_OK);
+}
+
+static void build_virtq_descriptor(uint8_t descriptor[16], uint64_t address,
+                                   uint32_t length, uint16_t flags, uint16_t next)
+{
+    put_le64(descriptor, address);
+    put_le32(descriptor + 8u, length);
+    put_le16(descriptor + 12u, flags);
+    put_le16(descriptor + 14u, next);
+}
+
+static void build_virtio_header(uint8_t header[16], uint32_t type, uint64_t sector)
+{
+    put_le32(header, type);
+    put_le32(header + 4u, 0u);
+    put_le64(header + 8u, sector);
+}
+
+static void test_virtio_mmio_block_read_write_flush(void)
+{
+    struct ans_machine machine = {0};
+    struct ans_virtio_blk virtio;
+    struct test_block_backend disk = {0};
+    struct ans_block_backend backend = {
+        .context = &disk,
+        .sector_count = 4u,
+        .read = test_block_read,
+        .write = test_block_write,
+        .flush = test_block_flush
+    };
+    const uint64_t guest_base = UINT64_C(0x40000000);
+    const uint64_t mmio_base = UINT64_C(0x0a000000);
+    const uint64_t desc = guest_base + 0x800u;
+    const uint64_t avail = guest_base + 0x900u;
+    const uint64_t used = guest_base + 0x980u;
+    const uint64_t header = guest_base + 0xa00u;
+    const uint64_t data = guest_base + 0xb00u;
+    const uint64_t status = guest_base + 0xc00u;
+    uint8_t descriptor_bytes[16];
+    uint8_t header_bytes[16];
+    uint8_t sector_data[512];
+    uint8_t received[512];
+    uint8_t status_byte = 0xffu;
+    uint8_t used_index_bytes[2];
+    uint32_t register_value = 0u;
+
+    for (size_t i = 0u; i < sizeof(disk.sectors[1]); ++i)
+        disk.sectors[1][i] = (uint8_t)(i ^ 0x5au);
+    for (size_t i = 0u; i < sizeof(sector_data); ++i)
+        sector_data[i] = (uint8_t)(0xa5u ^ (uint8_t)i);
+
+    assert(ans_machine_init_at(&machine, guest_base, 4096u) == ANS_OK);
+    assert(ans_virtio_blk_attach(&machine, &virtio, mmio_base, &backend) == ANS_OK);
+
+    mmio_read32(&machine, mmio_base + 0x000u, &register_value);
+    assert(register_value == 0x74726976u);
+    mmio_read32(&machine, mmio_base + 0x004u, &register_value);
+    assert(register_value == 2u);
+    mmio_read32(&machine, mmio_base + 0x008u, &register_value);
+    assert(register_value == 2u);
+    mmio_read32(&machine, mmio_base + 0x034u, &register_value);
+    assert(register_value == 8u);
+
+    mmio_write32(&machine, mmio_base + 0x014u, 0u);
+    mmio_write32(&machine, mmio_base + 0x024u, 1u << 9);
+    mmio_write32(&machine, mmio_base + 0x014u, 1u);
+    mmio_write32(&machine, mmio_base + 0x024u, 1u);
+    mmio_write32(&machine, mmio_base + 0x070u, 1u);
+    mmio_write32(&machine, mmio_base + 0x070u, 3u);
+    mmio_write32(&machine, mmio_base + 0x070u, 11u);
+    mmio_read32(&machine, mmio_base + 0x070u, &register_value);
+    assert(register_value == 11u);
+
+    mmio_write32(&machine, mmio_base + 0x030u, 0u);
+    mmio_write32(&machine, mmio_base + 0x038u, 8u);
+    mmio_write32(&machine, mmio_base + 0x080u, (uint32_t)desc);
+    mmio_write32(&machine, mmio_base + 0x084u, (uint32_t)(desc >> 32));
+    mmio_write32(&machine, mmio_base + 0x090u, (uint32_t)avail);
+    mmio_write32(&machine, mmio_base + 0x094u, (uint32_t)(avail >> 32));
+    mmio_write32(&machine, mmio_base + 0x0a0u, (uint32_t)used);
+    mmio_write32(&machine, mmio_base + 0x0a4u, (uint32_t)(used >> 32));
+    mmio_write32(&machine, mmio_base + 0x044u, 1u);
+    mmio_write32(&machine, mmio_base + 0x070u, 15u);
+
+    build_virtq_descriptor(descriptor_bytes, header, 16u, 1u, 1u);
+    assert(ans_guest_memory_write(&machine, desc, descriptor_bytes, sizeof(descriptor_bytes)) == ANS_OK);
+    build_virtq_descriptor(descriptor_bytes, data, 512u, 3u, 2u);
+    assert(ans_guest_memory_write(&machine, desc + 16u, descriptor_bytes, sizeof(descriptor_bytes)) == ANS_OK);
+    build_virtq_descriptor(descriptor_bytes, status, 1u, 2u, 0u);
+    assert(ans_guest_memory_write(&machine, desc + 32u, descriptor_bytes, sizeof(descriptor_bytes)) == ANS_OK);
+    build_virtio_header(header_bytes, 0u, 1u);
+    assert(ans_guest_memory_write(&machine, header, header_bytes, sizeof(header_bytes)) == ANS_OK);
+    put_le16(used_index_bytes, 0u);
+    assert(ans_guest_memory_write(&machine, avail + 2u, used_index_bytes, sizeof(used_index_bytes)) == ANS_OK);
+    put_le16(used_index_bytes, 1u);
+    assert(ans_guest_memory_write(&machine, avail + 4u, used_index_bytes, sizeof(used_index_bytes)) == ANS_OK);
+    assert(ans_guest_memory_write(&machine, used, (uint8_t[70]){0}, 70u) == ANS_OK);
+
+    mmio_write32(&machine, mmio_base + 0x050u, 0u);
+    assert(ans_guest_memory_read(&machine, data, received, sizeof(received)) == ANS_OK);
+    assert(memcmp(received, disk.sectors[1], sizeof(received)) == 0);
+    assert(ans_guest_memory_read(&machine, status, &status_byte, 1u) == ANS_OK);
+    assert(status_byte == 0u && disk.reads == 1u);
+    assert(ans_guest_memory_read(&machine, used + 2u, used_index_bytes, 2u) == ANS_OK);
+    assert(load_u16(used_index_bytes) == 1u);
+
+    build_virtq_descriptor(descriptor_bytes, data, 512u, 1u, 2u);
+    assert(ans_guest_memory_write(&machine, desc + 16u, descriptor_bytes, sizeof(descriptor_bytes)) == ANS_OK);
+    build_virtio_header(header_bytes, 1u, 0u);
+    assert(ans_guest_memory_write(&machine, header, header_bytes, sizeof(header_bytes)) == ANS_OK);
+    assert(ans_guest_memory_write(&machine, data, sector_data, sizeof(sector_data)) == ANS_OK);
+    put_le16(used_index_bytes, 2u);
+    assert(ans_guest_memory_write(&machine, avail + 2u, used_index_bytes, sizeof(used_index_bytes)) == ANS_OK);
+    put_le16(used_index_bytes, 0u);
+    assert(ans_guest_memory_write(&machine, avail + 6u, used_index_bytes, sizeof(used_index_bytes)) == ANS_OK);
+    mmio_write32(&machine, mmio_base + 0x050u, 0u);
+    assert(memcmp(disk.sectors[0], sector_data, sizeof(sector_data)) == 0);
+    assert(ans_guest_memory_read(&machine, status, &status_byte, 1u) == ANS_OK);
+    assert(status_byte == 0u && disk.writes == 1u);
+    assert(ans_guest_memory_read(&machine, used + 2u, used_index_bytes, 2u) == ANS_OK);
+    assert(load_u16(used_index_bytes) == 2u);
+
+    build_virtq_descriptor(descriptor_bytes, header, 16u, 1u, 2u);
+    assert(ans_guest_memory_write(&machine, desc, descriptor_bytes, sizeof(descriptor_bytes)) == ANS_OK);
+    build_virtio_header(header_bytes, 4u, 0u);
+    assert(ans_guest_memory_write(&machine, header, header_bytes, sizeof(header_bytes)) == ANS_OK);
+    put_le16(used_index_bytes, 3u);
+    assert(ans_guest_memory_write(&machine, avail + 2u, used_index_bytes, sizeof(used_index_bytes)) == ANS_OK);
+    put_le16(used_index_bytes, 0u);
+    assert(ans_guest_memory_write(&machine, avail + 8u, used_index_bytes, sizeof(used_index_bytes)) == ANS_OK);
+    mmio_write32(&machine, mmio_base + 0x050u, 0u);
+    assert(ans_guest_memory_read(&machine, status, &status_byte, 1u) == ANS_OK);
+    assert(status_byte == 0u && disk.flushes == 1u);
+    assert(ans_guest_memory_read(&machine, used + 2u, used_index_bytes, 2u) == ANS_OK);
+    assert(load_u16(used_index_bytes) == 3u);
+    mmio_read32(&machine, mmio_base + 0x060u, &register_value);
+    assert(register_value == 1u);
+    ans_machine_destroy(&machine);
+}
+
 static void test_unsupported_instruction_is_reported(void)
 {
     struct ans_machine machine = {0};
@@ -497,6 +685,7 @@ int main(void)
     test_register_offset_memory_and_tbz();
     test_address_mapped_mmio_from_cpu();
     test_pl011_uart_mmio_from_cpu();
+    test_virtio_mmio_block_read_write_flush();
     test_unsupported_instruction_is_reported();
     puts("PASS: aNS lifecycle, guest memory, AArch64 decode, execution and fault reporting.");
     return 0;
