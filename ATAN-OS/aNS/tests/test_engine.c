@@ -618,6 +618,14 @@ static void test_virtio_mmio_block_read_write_flush(void)
 
     mmio_write32(&machine, mmio_base + 0x050u, 0u);
     assert(ans_guest_memory_read(&machine, data, received, sizeof(received)) == ANS_OK);
+    if (memcmp(received, disk.sectors[1], sizeof(received)) != 0) {
+        size_t mismatch = 0u;
+        while (mismatch < sizeof(received)
+                && received[mismatch] == disk.sectors[1][mismatch]) ++mismatch;
+        fprintf(stderr, "VirtIO read mismatch at %zu: guest=0x%02x backend=0x%02x reads=%u status=0x%02x\\n",
+                mismatch, received[mismatch], disk.sectors[1][mismatch],
+                disk.reads, status_byte);
+    }
     assert(memcmp(received, disk.sectors[1], sizeof(received)) == 0);
     assert(ans_guest_memory_read(&machine, status, &status_byte, 1u) == ANS_OK);
     assert(status_byte == 0u && disk.reads == 1u);
