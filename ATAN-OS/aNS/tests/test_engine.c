@@ -557,6 +557,7 @@ static void test_virtio_mmio_block_read_write_flush(void)
     uint8_t received[512];
     uint8_t status_byte = 0xffu;
     uint8_t used_index_bytes[2];
+    uint8_t used_element_bytes[8];
     uint32_t register_value = 0u;
 
     for (size_t i = 0u; i < sizeof(disk.sectors[1]); ++i)
@@ -575,6 +576,10 @@ static void test_virtio_mmio_block_read_write_flush(void)
     assert(register_value == 2u);
     mmio_read32(&machine, mmio_base + 0x034u, &register_value);
     assert(register_value == 8u);
+    mmio_read32(&machine, mmio_base + 0x200u, &register_value);
+    assert(register_value == 0u);
+    mmio_read32(&machine, mmio_base + 31u * 0x200u, &register_value);
+    assert(register_value == 0u);
 
     mmio_write32(&machine, mmio_base + 0x024u, 0u);
     mmio_write32(&machine, mmio_base + 0x020u, 1u << 9);
