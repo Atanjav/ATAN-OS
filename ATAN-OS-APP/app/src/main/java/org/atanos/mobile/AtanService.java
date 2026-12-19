@@ -56,37 +56,50 @@ public final class AtanService extends Service {
     public static final int MSG_GET_STATUS = 1;
     public static final int MSG_START_KERNEL = 2;
     public static final int MSG_STOP_KERNEL = 3;
+    /** First-owner setup is available only through this signature-protected Binder channel. */
+    public static final int MSG_BOOTSTRAP_OWNER = 4;
+
     private final Messenger managementMessenger = new Messenger(new Handler(Looper.getMainLooper()) {
         @Override public void handleMessage(Message msg) {
-            if (msg.what != MSG_GET_STATUS && msg.what != MSG_START_KERNEL && msg.what != MSG_STOP_KERNEL) {
+            if (msg.what != MSG_GET_STATUS && msg.what != MSG_START_KERNEL
+                    && msg.what != MSG_STOP_KERNEL && msg.what != MSG_BOOTSTRAP_OWNER) {
                 super.handleMessage(msg);
                 return;
             }
             final int command = msg.what;
             final Messenger replyTo = msg.replyTo;
-            final String ownerToken = msg.getData() == null ? null : msg.getData().getString("owner_token");
+            final Bundle request = msg.getData() == null ? Bundle.EMPTY : msg.getData();
+            final String ownerToken = request.getString("owner_token");
             new Thread(() -> {
-                Bundle result = new Bundle();
-                if (!verifyOwnerToken(ownerToken)) {
-                    result.putString("result", "رفضت خدمة ATAN الأمر: جلسة المالك غير صالحة.");
-                    result.putBoolean("authorized", false);
+                Bundle result;
+                if (command == MSG_BOOTSTRAP_OWNER) {
+                    // The Binder endpoint is exported only with the signature-level MANAGE_ATAN
+                    // permission. Keep the bootstrap secret inside this service and send it
+                    // only to the loopback API, never to the LAN HTTPS gateway or a client app.
+                    result = bootstrapFirstOwner(request);
                 } else {
-                    result.putBoolean("authorized", true);
-                    android.content.SharedPreferences prefs =
-                            getSharedPreferences("atan_runtime", MODE_PRIVATE);
-                    if (command == MSG_START_KERNEL) {
-                        startKernelRuntime();
-                        result.putString("result", "تم قبول أمر المالك لتشغيل النواة");
-                    } else if (command == MSG_STOP_KERNEL) {
-                        stopKernelRuntime();
-                        result.putString("result", "تم قبول أمر المالك لإيقاف النواة");
+                    result = new Bundle();
+                    if (!verifyOwnerToken(ownerToken)) {
+                        result.putString("result", "رفضت خدمة ATAN الأمر: جلسة المالك غير صالحة.");
+                        result.putBoolean("authorized", false);
                     } else {
-                        result.putBoolean("service_running", prefs.getBoolean("service_running", false));
-                        result.putString("service_state", prefs.getString("service_state", "غير معروف"));
-                        result.putString("api_state", prefs.getString("api_state", "غير معروف"));
-                        result.putString("kernel_state", prefs.getString("kernel_state", "غير معروف"));
-                        result.putString("kernel_log", prefs.getString("kernel_log", ""));
                         result.putBoolean("authorized", true);
+                        android.content.SharedPreferences prefs =
+                                getSharedPreferences("atan_runtime", MODE_PRIVATE);
+                        if (command == MSG_START_KERNEL) {
+                            startKernelRuntime();
+                            result.putString("result", "تم قبول أمر المالك لتشغيل النواة");
+                        } else if (command == MSG_STOP_KERNEL) {
+                            stopKernelRuntime();
+                            result.putString("result", "تم قبول أمر المالك لإيقاف النواة");
+                        } else {
+                            result.putBoolean("service_running", prefs.getBoolean("service_running", false));
+                            result.putString("service_state", prefs.getString("service_state", "غير معروف"));
+                            result.putString("api_state", prefs.getString("api_state", "غير معروف"));
+                            result.putString("kernel_state", prefs.getString("kernel_state", "غير معروف"));
+                            result.putString("kernel_log", prefs.getString("kernel_log", ""));
+                            result.putBoolean("authorized", true);
+                        }
                     }
                 }
                 if (replyTo != null) {
@@ -94,9 +107,92 @@ public final class AtanService extends Service {
                     reply.setData(result);
                     try { replyTo.send(reply); } catch (Exception ignored) { }
                 }
-            }, "atan-owner-authorized-command").start();
+            }, command == MSG_BOOTSTRAP_OWNER
+                    ? "atan-owner-bootstrap" : "atan-owner-authorized-command").start();
         }
     });
+
+    private Bundle bootstrapFirstOwner(Bundle request) {
+        Bundle result = new Bundle();
+        result.putBoolean("authorized", false);
+        HttpURLConnection connection = null;
+        try {
+            String username = request.getString("username", "").trim().toLowerCase(java.util.Locale.ROOT);
+            String displayName = request.getString("display_name", "").trim();
+            String password = request.getString("password", "");
+            if (username.isEmpty() || username.length() > 32
+                    || password.length() < 12 || password.length() > 256
+                    || displayName.length() > 80) {
+                result.putString("result", "أدخل اسم مستخدم صالحاً وكلمة مرور من 12 إلى 256 محرفاً.");
+                return result;
+            }
+
+            startAccountApi();
+            awaitAccountApiReady();
+            String bootstrapKey = getOrCreateApiSecret();
+            org.json.JSONObject payload = new org.json.JSONObject()
+                    .put("bootstrap_key", bootstrapKey)
+                    .put("username", username)
+                    .put("display_name", displayName.isEmpty() ? "مالك ATAN" : displayName)
+                    .put("password", password);
+            byte[] body = payload.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8);
+
+            connection = (HttpURLConnection) new java.net.URL(
+                    "http://127.0.0.1:" + API_PORT + "/api/v1/bootstrap-owner").openConnection();
+            connection.setRequestMethod("POST");
+            connection.setConnectTimeout(3000);
+            connection.setReadTimeout(7000);
+            connection.setDoOutput(true);
+            connection.setRequestProperty("Accept", "application/json");
+            connection.setRequestProperty("Content-Type", "application/json; charset=utf-8");
+            connection.setFixedLengthStreamingMode(body.length);
+            try (java.io.OutputStream output = connection.getOutputStream()) {
+                output.write(body);
+            }
+
+            int code = connection.getResponseCode();
+            java.io.InputStream stream = code >= 200 && code < 400
+                    ? connection.getInputStream() : connection.getErrorStream();
+            org.json.JSONObject response;
+            try (java.io.ByteArrayOutputStream output = new java.io.ByteArrayOutputStream()) {
+                if (stream != null) {
+                    byte[] buffer = new byte[2048];
+                    int count;
+                    while ((count = stream.read(buffer)) != -1) {
+                        if (output.size() + count > 16384) {
+                            throw new java.io.IOException("استجابة إعداد المالك أكبر من الحد المسموح.");
+                        }
+                        output.write(buffer, 0, count);
+                    }
+                }
+                response = new org.json.JSONObject(output.toString("UTF-8"));
+            }
+            if (code != 201) {
+                result.putString("result", response.optString("message",
+                        response.optString("error", "تعذر إنشاء حساب المالك (HTTP " + code + ").")));
+                return result;
+            }
+
+            org.json.JSONObject user = response.optJSONObject("user");
+            String token = response.optString("token", "");
+            if (user == null || !"owner".equals(user.optString("role")) || token.length() < 24) {
+                result.putString("result", "استجابة إنشاء المالك لا تحتوي جلسة مالك موثقة.");
+                return result;
+            }
+            result.putBoolean("authorized", true);
+            result.putString("owner_token", token);
+            result.putString("owner_username", user.optString("username", username));
+            result.putString("owner_display_name", user.optString("display_name", displayName));
+            result.putString("result", "تم إنشاء حساب المالك الأول والتحقق من دوره لدى ATAN Server.");
+            return result;
+        } catch (Exception error) {
+            result.putString("result", "تعذر إعداد حساب المالك: "
+                    + (error.getMessage() == null ? error.getClass().getSimpleName() : error.getMessage()));
+            return result;
+        } finally {
+            if (connection != null) connection.disconnect();
+        }
+    }
 
     /** Every Binder management request must carry a currently valid owner API token. */
     private SSLContext pinnedAtanSslContext() throws Exception {
