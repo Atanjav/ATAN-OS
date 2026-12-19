@@ -1,3 +1,4 @@
+#define _POSIX_C_SOURCE 200809L
 #include <ans/engine.h>
 #include <ans/elf_loader.h>
 #include <ans/pl011.h>
@@ -720,7 +721,6 @@ static void test_persistent_file_block_backend_is_non_destructive(void)
     assert(ans_file_block_backend_open(path, disk_bytes + 512u, &backend) == ANS_ERR_RANGE);
     descriptor = open(path, O_RDONLY);
     assert(descriptor >= 0);
-    assert(fstat(descriptor, (struct stat[1]){{0}}) == 0);
     {
         struct stat metadata;
         assert(fstat(descriptor, &metadata) == 0);
