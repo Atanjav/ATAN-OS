@@ -1,51 +1,605 @@
 #include <ans/engine.h>
+
+#include <limits.h>
 #include <stdlib.h>
 #include <string.h>
-enum ans_status ans_machine_init(struct ans_machine *machine, size_t ram_size)
+
+#define ANS_FLAG_N 0x8u
+#define ANS_FLAG_Z 0x4u
+#define ANS_FLAG_C 0x2u
+#define ANS_FLAG_V 0x1u
+
+static int64_t sign_extend(uint64_t value, unsigned bits)
 {
-    if (machine == NULL || ram_size == 0u) return ANS_ERR_ARGUMENT;
-    if (machine->initialized || machine->ram != NULL) return ANS_ERR_STATE;
-    uint8_t *ram = (uint8_t *)calloc(ram_size, sizeof(uint8_t));
-    if (ram == NULL) return ANS_ERR_MEMORY;
-    machine->ram = ram; machine->ram_size = ram_size;
-    machine->initialized = true; machine->running = false;
+    uint64_t sign = UINT64_C(1) << (bits - 1u);
+    uint64_t mask = (UINT64_C(1) << bits) - 1u;
+    value &= mask;
+    return (int64_t)((value ^ sign) - sign);
+}
+
+static uint64_t width_mask(bool is_64)
+{
+    return is_64 ? UINT64_MAX : UINT32_MAX;
+}
+
+static uint64_t read_x(const struct ans_machine *machine, unsigned reg)
+{
+    return reg == 31u ? 0u : machine->cpu.x[reg];
+}
+
+static uint64_t read_sp_or_x(const struct ans_machine *machine, unsigned reg)
+{
+    return reg == 31u ? machine->cpu.sp : machine->cpu.x[reg];
+}
+
+static void write_x(struct ans_machine *machine, unsigned reg, uint64_t value,
+                    bool is_64)
+{
+    if (reg != 31u) machine->cpu.x[reg] = value & width_mask(is_64);
+}
+
+static void write_sp_or_x(struct ans_machine *machine, unsigned reg,
+                          uint64_t value, bool is_64)
+{
+    if (reg == 31u) machine->cpu.sp = value & width_mask(is_64);
+    else machine->cpu.x[reg] = value & width_mask(is_64);
+}
+
+static bool condition_passed(uint8_t condition, uint8_t nzcv)
+{
+    bool n = (nzcv & ANS_FLAG_N) != 0u;
+    bool z = (nzcv & ANS_FLAG_Z) != 0u;
+    bool c = (nzcv & ANS_FLAG_C) != 0u;
+    bool v = (nzcv & ANS_FLAG_V) != 0u;
+
+    switch (condition & 0x0fu) {
+    case 0x0u: return z;                 /* EQ */
+    case 0x1u: return !z;                /* NE */
+    case 0x2u: return c;                 /* CS/HS */
+    case 0x3u: return !c;                /* CC/LO */
+    case 0x4u: return n;                 /* MI */
+    case 0x5u: return !n;                /* PL */
+    case 0x6u: return v;                 /* VS */
+    case 0x7u: return !v;                /* VC */
+    case 0x8u: return c && !z;           /* HI */
+    case 0x9u: return !c || z;           /* LS */
+    case 0xau: return n == v;            /* GE */
+    case 0xbu: return n != v;            /* LT */
+    case 0xcu: return !z && (n == v);    /* GT */
+    case 0xdu: return z || (n != v);     /* LE */
+    case 0xeu: return true;              /* AL */
+    default: return false;
+    }
+}
+
+static void set_nz(struct ans_machine *machine, uint64_t result, bool is_64)
+{
+    uint64_t value = result & width_mask(is_64);
+    machine->cpu.nzcv = 0u;
+    if ((value & (is_64 ? (UINT64_C(1) << 63) : (UINT64_C(1) << 31))) != 0u)
+        machine->cpu.nzcv |= ANS_FLAG_N;
+    if (value == 0u) machine->cpu.nzcv |= ANS_FLAG_Z;
+}
+
+static void set_add_flags(struct ans_machine *machine, uint64_t a,
+                          uint64_t b, uint64_t result, bool is_64)
+{
+    uint64_t mask = width_mask(is_64);
+    uint64_t sign = is_64 ? (UINT64_C(1) << 63) : (UINT64_C(1) << 31);
+    a &= mask;
+    b &= mask;
+    result &= mask;
+    set_nz(machine, result, is_64);
+    if (result < a) machine->cpu.nzcv |= ANS_FLAG_C;
+    if (((~(a ^ b) & (a ^ result)) & sign) != 0u)
+        machine->cpu.nzcv |= ANS_FLAG_V;
+}
+
+static void set_sub_flags(struct ans_machine *machine, uint64_t a,
+                          uint64_t b, uint64_t result, bool is_64)
+{
+    uint64_t mask = width_mask(is_64);
+    uint64_t sign = is_64 ? (UINT64_C(1) << 63) : (UINT64_C(1) << 31);
+    a &= mask;
+    b &= mask;
+    result &= mask;
+    set_nz(machine, result, is_64);
+    if (a >= b) machine->cpu.nzcv |= ANS_FLAG_C;
+    if ((((a ^ b) & (a ^ result)) & sign) != 0u)
+        machine->cpu.nzcv |= ANS_FLAG_V;
+}
+
+static enum ans_status access_memory(struct ans_machine *machine,
+                                     uint64_t address, void *buffer,
+                                     size_t size, bool write)
+{
+    if (size == 0u || size > sizeof(uint64_t)) return ANS_ERR_ARGUMENT;
+    if (write)
+        return ans_guest_memory_write(machine, address, buffer, size);
+    return ans_guest_memory_read(machine, address, buffer, size);
+}
+
+static enum ans_status load_integer(struct ans_machine *machine,
+                                    uint64_t address, size_t size,
+                                    uint64_t *value)
+{
+    uint64_t loaded = 0u;
+    enum ans_status status = access_memory(machine, address, &loaded, size, false);
+    if (status == ANS_OK) *value = loaded;
+    return status;
+}
+
+static enum ans_status store_integer(struct ans_machine *machine,
+                                     uint64_t address, size_t size,
+                                     uint64_t value)
+{
+    return access_memory(machine, address, &value, size, true);
+}
+
+static enum ans_status execute_add_sub_immediate(struct ans_machine *machine,
+                                                  uint32_t instruction,
+                                                  uint64_t pc)
+{
+    bool is_64 = (instruction >> 31) != 0u;
+    bool subtract = ((instruction >> 30) & 1u) != 0u;
+    bool set_flags = ((instruction >> 29) & 1u) != 0u;
+    bool shift_12 = ((instruction >> 22) & 1u) != 0u;
+    unsigned immediate = (instruction >> 10) & 0xfffu;
+    unsigned rn = (instruction >> 5) & 31u;
+    unsigned rd = instruction & 31u;
+    uint64_t left, right, result;
+
+    if (shift_12) immediate <<= 12;
+    left = (rn == 31u && !set_flags)
+            ? machine->cpu.sp : read_x(machine, rn);
+    right = immediate;
+    result = subtract ? left - right : left + right;
+    result &= width_mask(is_64);
+
+    if (set_flags) {
+        if (subtract) set_sub_flags(machine, left, right, result, is_64);
+        else set_add_flags(machine, left, right, result, is_64);
+        write_x(machine, rd, result, is_64);
+    } else {
+        write_sp_or_x(machine, rd, result, is_64);
+    }
+    machine->cpu.pc = pc + 4u;
     return ANS_OK;
 }
+
+static enum ans_status execute_adr(struct ans_machine *machine,
+                                   uint32_t instruction, uint64_t pc)
+{
+    unsigned rd = instruction & 31u;
+    uint64_t immediate = (((uint64_t)(instruction >> 5) & 0x7ffffu) << 2)
+                         | ((instruction >> 29) & 3u);
+    int64_t offset = sign_extend(immediate, 21u);
+    bool page_relative = (instruction >> 31) != 0u;
+    uint64_t base = page_relative ? (pc & ~UINT64_C(0xfff)) : pc;
+    uint64_t result = page_relative
+            ? base + ((uint64_t)offset << 12)
+            : base + (uint64_t)offset;
+    write_x(machine, rd, result, true);
+    machine->cpu.pc = pc + 4u;
+    return ANS_OK;
+}
+
+static enum ans_status execute_move_wide(struct ans_machine *machine,
+                                         uint32_t instruction, uint64_t pc)
+{
+    bool is_64 = (instruction >> 31) != 0u;
+    unsigned opc = (instruction >> 29) & 3u;
+    unsigned hw = (instruction >> 21) & 3u;
+    uint64_t immediate = (instruction >> 5) & 0xffffu;
+    unsigned rd = instruction & 31u;
+    unsigned shift = hw * 16u;
+    uint64_t mask = width_mask(is_64);
+    uint64_t lane_mask;
+
+    if ((!is_64 && hw > 1u) || opc == 1u) return ANS_ERR_UNSUPPORTED;
+    lane_mask = UINT64_C(0xffff) << shift;
+    switch (opc) {
+    case 0u: /* MOVN */
+        write_x(machine, rd, (~(immediate << shift)) & mask, is_64);
+        break;
+    case 2u: /* MOVZ */
+        write_x(machine, rd, (immediate << shift) & mask, is_64);
+        break;
+    case 3u: /* MOVK */
+        write_x(machine, rd, (read_x(machine, rd) & ~lane_mask)
+                | (immediate << shift), is_64);
+        break;
+    default:
+        return ANS_ERR_UNSUPPORTED;
+    }
+    machine->cpu.pc = pc + 4u;
+    return ANS_OK;
+}
+
+static enum ans_status execute_logical_register(struct ans_machine *machine,
+                                                uint32_t instruction,
+                                                uint64_t pc)
+{
+    bool is_64 = (instruction >> 31) != 0u;
+    unsigned opc = (instruction >> 29) & 3u;
+    unsigned shift_type = (instruction >> 22) & 3u;
+    unsigned rm = (instruction >> 16) & 31u;
+    unsigned amount = (instruction >> 10) & 0x3fu;
+    unsigned rn = (instruction >> 5) & 31u;
+    unsigned rd = instruction & 31u;
+    unsigned width = is_64 ? 64u : 32u;
+    uint64_t left = read_x(machine, rn) & width_mask(is_64);
+    uint64_t right = read_x(machine, rm) & width_mask(is_64);
+    uint64_t result;
+
+    if (shift_type != 0u || amount >= width) return ANS_ERR_UNSUPPORTED;
+    right = (right << amount) & width_mask(is_64);
+    if (opc == 0u) result = left & right;
+    else if (opc == 1u) result = left | right;
+    else if (opc == 2u) result = left ^ right;
+    else result = left & right;
+    result &= width_mask(is_64);
+    if (opc == 3u) {
+        set_nz(machine, result, is_64);
+        machine->cpu.nzcv &= (uint8_t)(ANS_FLAG_N | ANS_FLAG_Z);
+        write_x(machine, rd, result, is_64);
+    } else {
+        write_x(machine, rd, result, is_64);
+    }
+    machine->cpu.pc = pc + 4u;
+    return ANS_OK;
+}
+
+static enum ans_status execute_load_store_unsigned(struct ans_machine *machine,
+                                                    uint32_t instruction,
+                                                    uint64_t pc)
+{
+    unsigned size_code = (instruction >> 30) & 3u;
+    unsigned opc = (instruction >> 22) & 3u;
+    unsigned rn = (instruction >> 5) & 31u;
+    unsigned rt = instruction & 31u;
+    size_t size = (size_t)1u << size_code;
+    uint64_t base = read_sp_or_x(machine, rn);
+    uint64_t offset = (uint64_t)((instruction >> 10) & 0xfffu) << size_code;
+    uint64_t value = 0u;
+    enum ans_status status;
+
+    if (opc > 1u) return ANS_ERR_UNSUPPORTED;
+    if (base > UINT64_MAX - offset) return ANS_ERR_RANGE;
+    if (opc == 0u) {
+        value = read_x(machine, rt);
+        status = store_integer(machine, base + offset, size, value);
+    } else {
+        status = load_integer(machine, base + offset, size, &value);
+        if (status == ANS_OK) write_x(machine, rt, value, size == 8u);
+    }
+    if (status == ANS_OK) machine->cpu.pc = pc + 4u;
+    return status;
+}
+
+static enum ans_status execute_load_store_unscaled(struct ans_machine *machine,
+                                                   uint32_t instruction,
+                                                   uint64_t pc)
+{
+    unsigned size_code = (instruction >> 30) & 3u;
+    unsigned opc = (instruction >> 22) & 3u;
+    unsigned mode = (instruction >> 10) & 3u;
+    unsigned rn = (instruction >> 5) & 31u;
+    unsigned rt = instruction & 31u;
+    size_t size = (size_t)1u << size_code;
+    int64_t offset = sign_extend((instruction >> 12) & 0x1ffu, 9u);
+    uint64_t base = read_sp_or_x(machine, rn);
+    uint64_t address, updated, value = 0u;
+    enum ans_status status;
+
+    if (opc > 1u || mode == 2u) return ANS_ERR_UNSUPPORTED;
+    if (offset < 0 && base < (uint64_t)(-offset)) return ANS_ERR_RANGE;
+    if (offset > 0 && base > UINT64_MAX - (uint64_t)offset) return ANS_ERR_RANGE;
+    updated = base + (uint64_t)offset;
+    address = mode == 3u ? updated : base; /* pre-index or offset; post uses base */
+    if (opc == 0u) {
+        value = read_x(machine, rt);
+        status = store_integer(machine, address, size, value);
+    } else {
+        status = load_integer(machine, address, size, &value);
+        if (status == ANS_OK) write_x(machine, rt, value, size == 8u);
+    }
+    if (status == ANS_OK) {
+        if (mode == 1u || mode == 3u) write_sp_or_x(machine, rn, updated, true);
+        machine->cpu.pc = pc + 4u;
+    }
+    return status;
+}
+
+static enum ans_status execute_load_store_pair(struct ans_machine *machine,
+                                               uint32_t instruction,
+                                               uint64_t pc)
+{
+    unsigned opc = (instruction >> 30) & 3u;
+    bool load = ((instruction >> 22) & 1u) != 0u;
+    unsigned mode = (instruction >> 23) & 3u;
+    unsigned rt2 = (instruction >> 10) & 31u;
+    unsigned rn = (instruction >> 5) & 31u;
+    unsigned rt = instruction & 31u;
+    size_t size;
+    int64_t offset;
+    uint64_t base, address, updated, first = 0u, second = 0u;
+    enum ans_status status;
+
+    if (opc < 2u || mode == 0u) return ANS_ERR_UNSUPPORTED;
+    size = opc == 2u ? 4u : 8u;
+    offset = sign_extend((instruction >> 15) & 0x7fu, 7u) * (int64_t)size;
+    base = read_sp_or_x(machine, rn);
+    if (offset < 0 && base < (uint64_t)(-offset)) return ANS_ERR_RANGE;
+    if (offset > 0 && base > UINT64_MAX - (uint64_t)offset) return ANS_ERR_RANGE;
+    updated = base + (uint64_t)offset;
+    address = (mode == 1u) ? base : updated;
+    if (address > UINT64_MAX - (uint64_t)size) return ANS_ERR_RANGE;
+
+    if (load) {
+        status = load_integer(machine, address, size, &first);
+        if (status == ANS_OK)
+            status = load_integer(machine, address + size, size, &second);
+        if (status == ANS_OK) {
+            write_x(machine, rt, first, size == 8u);
+            write_x(machine, rt2, second, size == 8u);
+        }
+    } else {
+        first = read_x(machine, rt);
+        second = read_x(machine, rt2);
+        status = store_integer(machine, address, size, first);
+        if (status == ANS_OK)
+            status = store_integer(machine, address + size, size, second);
+    }
+    if (status == ANS_OK) {
+        if (mode == 1u || mode == 3u) write_sp_or_x(machine, rn, updated, true);
+        machine->cpu.pc = pc + 4u;
+    }
+    return status;
+}
+
+static enum ans_status execute_branch(struct ans_machine *machine,
+                                      uint32_t instruction, uint64_t pc)
+{
+    int64_t offset = sign_extend(instruction & 0x03ffffffu, 26u) * 4;
+    if ((instruction & 0x80000000u) != 0u)
+        machine->cpu.x[30] = pc + 4u;
+    machine->cpu.pc = pc + (uint64_t)offset;
+    return ANS_OK;
+}
+
+static enum ans_status execute_branch_conditional(struct ans_machine *machine,
+                                                  uint32_t instruction,
+                                                  uint64_t pc)
+{
+    unsigned condition = instruction & 0x0fu;
+    int64_t offset = sign_extend((instruction >> 5) & 0x7ffffu, 19u) * 4;
+    machine->cpu.pc = condition_passed((uint8_t)condition, machine->cpu.nzcv)
+            ? pc + (uint64_t)offset : pc + 4u;
+    return ANS_OK;
+}
+
+static enum ans_status execute_compare_branch(struct ans_machine *machine,
+                                              uint32_t instruction, uint64_t pc)
+{
+    bool is_64 = (instruction >> 31) != 0u;
+    bool nonzero = ((instruction >> 24) & 1u) != 0u;
+    unsigned rt = instruction & 31u;
+    int64_t offset = sign_extend((instruction >> 5) & 0x7ffffu, 19u) * 4;
+    uint64_t value = read_x(machine, rt) & width_mask(is_64);
+    bool zero = value == 0u;
+    machine->cpu.pc = (zero != nonzero) ? pc + (uint64_t)offset : pc + 4u;
+    return ANS_OK;
+}
+
+static enum ans_status execute_system(struct ans_machine *machine,
+                                      uint32_t instruction, uint64_t pc)
+{
+    unsigned rt = instruction & 31u;
+    if ((instruction & 0xfffff0ffu) == 0xd50340dfu) { /* MSR DAIFSet, #imm */
+        machine->cpu.daif |= (instruction >> 8) & 0x0fu;
+    } else if ((instruction & 0xffffffe0u) == 0xd518c000u) { /* MSR VBAR_EL1, Xt */
+        machine->cpu.vbar_el1 = read_x(machine, rt);
+    } else if ((instruction & 0xffffffe0u) == 0xd538c000u) { /* MRS Xt, VBAR_EL1 */
+        write_x(machine, rt, machine->cpu.vbar_el1, true);
+    } else if (instruction == 0xd5033fdfu       /* ISB */
+            || instruction == 0xd5033f9fu      /* DSB SY */
+            || instruction == 0xd5033fbfu) {   /* DMB SY */
+        /* Ordering hints are serialized by the interpreter loop. */
+    } else {
+        return ANS_ERR_UNSUPPORTED;
+    }
+    machine->cpu.pc = pc + 4u;
+    return ANS_OK;
+}
+
+enum ans_status ans_machine_init_at(struct ans_machine *machine,
+                                    uint64_t guest_base, size_t ram_size)
+{
+    uint8_t *ram;
+    if (machine == NULL || ram_size == 0u) return ANS_ERR_ARGUMENT;
+    if (machine->initialized || machine->ram != NULL) return ANS_ERR_STATE;
+    if ((uint64_t)ram_size > UINT64_MAX - guest_base) return ANS_ERR_RANGE;
+    ram = (uint8_t *)calloc(ram_size, sizeof(uint8_t));
+    if (ram == NULL) return ANS_ERR_MEMORY;
+    memset(machine, 0, sizeof(*machine));
+    machine->ram = ram;
+    machine->ram_size = ram_size;
+    machine->guest_base = guest_base;
+    machine->initialized = true;
+    return ANS_OK;
+}
+
+enum ans_status ans_machine_init(struct ans_machine *machine, size_t ram_size)
+{
+    return ans_machine_init_at(machine, 0u, ram_size);
+}
+
 void ans_machine_destroy(struct ans_machine *machine)
 {
     if (machine == NULL) return;
-    if (machine->ram != NULL) { memset(machine->ram, 0, machine->ram_size); free(machine->ram); }
-    machine->ram = NULL; machine->ram_size = 0u;
-    machine->initialized = false; machine->running = false;
+    if (machine->ram != NULL) {
+        memset(machine->ram, 0, machine->ram_size);
+        free(machine->ram);
+    }
+    memset(machine, 0, sizeof(*machine));
 }
+
 enum ans_status ans_machine_start(struct ans_machine *machine)
 {
     if (machine == NULL) return ANS_ERR_ARGUMENT;
-    if (!machine->initialized || machine->ram == NULL || machine->running) return ANS_ERR_STATE;
-    machine->running = true; return ANS_OK;
+    if (!machine->initialized || machine->ram == NULL || machine->running)
+        return ANS_ERR_STATE;
+    if ((machine->cpu.pc & 3u) != 0u) return ANS_ERR_ALIGNMENT;
+    machine->running = true;
+    return ANS_OK;
 }
+
 enum ans_status ans_machine_stop(struct ans_machine *machine)
 {
     if (machine == NULL) return ANS_ERR_ARGUMENT;
     if (!machine->initialized || !machine->running) return ANS_ERR_STATE;
-    machine->running = false; return ANS_OK;
-}
-static enum ans_status validate_range(const struct ans_machine *machine, uint64_t address, const void *buffer, size_t length)
-{
-    if (machine == NULL || buffer == NULL || length == 0u) return ANS_ERR_ARGUMENT;
-    if (!machine->initialized || machine->ram == NULL) return ANS_ERR_STATE;
-    if (address > (uint64_t)machine->ram_size || (uint64_t)length > (uint64_t)machine->ram_size - address) return ANS_ERR_RANGE;
+    machine->running = false;
     return ANS_OK;
 }
-enum ans_status ans_guest_memory_read(const struct ans_machine *machine, uint64_t address, void *destination, size_t length)
+
+enum ans_status ans_machine_set_entry(struct ans_machine *machine, uint64_t entry)
+{
+    if (machine == NULL) return ANS_ERR_ARGUMENT;
+    if (!machine->initialized || machine->running) return ANS_ERR_STATE;
+    if ((entry & 3u) != 0u) return ANS_ERR_ALIGNMENT;
+    if (entry < machine->guest_base
+            || entry - machine->guest_base > (uint64_t)machine->ram_size - 4u)
+        return ANS_ERR_RANGE;
+    machine->cpu.pc = entry;
+    machine->cpu.halted = false;
+    machine->cpu.fault_pc = 0u;
+    machine->cpu.fault_instruction = 0u;
+    return ANS_OK;
+}
+
+static enum ans_status validate_range(const struct ans_machine *machine,
+                                      uint64_t address, const void *buffer,
+                                      size_t length)
+{
+    uint64_t offset;
+    if (machine == NULL || buffer == NULL || length == 0u) return ANS_ERR_ARGUMENT;
+    if (!machine->initialized || machine->ram == NULL) return ANS_ERR_STATE;
+    if (address < machine->guest_base) return ANS_ERR_RANGE;
+    offset = address - machine->guest_base;
+    if (offset > (uint64_t)machine->ram_size
+            || (uint64_t)length > (uint64_t)machine->ram_size - offset)
+        return ANS_ERR_RANGE;
+    return ANS_OK;
+}
+
+enum ans_status ans_guest_memory_read(const struct ans_machine *machine,
+                                      uint64_t address, void *destination,
+                                      size_t length)
 {
     enum ans_status status = validate_range(machine, address, destination, length);
     if (status != ANS_OK) return status;
-    memcpy(destination, machine->ram + (size_t)address, length); return ANS_OK;
+    memcpy(destination, machine->ram + (size_t)(address - machine->guest_base), length);
+    return ANS_OK;
 }
-enum ans_status ans_guest_memory_write(struct ans_machine *machine, uint64_t address, const void *source, size_t length)
+
+enum ans_status ans_guest_memory_write(struct ans_machine *machine,
+                                       uint64_t address, const void *source,
+                                       size_t length)
 {
     enum ans_status status = validate_range(machine, address, source, length);
     if (status != ANS_OK) return status;
-    memcpy(machine->ram + (size_t)address, source, length); return ANS_OK;
+    memcpy(machine->ram + (size_t)(address - machine->guest_base), source, length);
+    return ANS_OK;
+}
+
+enum ans_status ans_cpu_step(struct ans_machine *machine)
+{
+    uint32_t instruction = 0u;
+    uint64_t pc;
+    enum ans_status status;
+
+    if (machine == NULL) return ANS_ERR_ARGUMENT;
+    if (!machine->initialized || !machine->running) return ANS_ERR_STATE;
+    if (machine->cpu.halted) return ANS_CPU_HALTED;
+    pc = machine->cpu.pc;
+    if ((pc & 3u) != 0u) return ANS_ERR_ALIGNMENT;
+    status = ans_guest_memory_read(machine, pc, &instruction, sizeof(instruction));
+    if (status != ANS_OK) return status;
+
+    if (instruction == 0xd503201fu) { /* NOP */
+        machine->cpu.pc = pc + 4u;
+        return ANS_OK;
+    }
+    if (instruction == 0xd503205fu || instruction == 0xd503207fu) { /* WFE/WFI */
+        machine->cpu.pc = pc + 4u;
+        return ANS_CPU_YIELDED;
+    }
+    if ((instruction & 0xffe0001fu) == 0xd4400000u) { /* HLT */
+        machine->cpu.pc = pc + 4u;
+        machine->cpu.halted = true;
+        return ANS_CPU_HALTED;
+    }
+    if ((instruction & 0x1f000000u) == 0x10000000u) /* ADR/ADRP */
+        return execute_adr(machine, instruction, pc);
+    if ((instruction & 0x1f000000u) == 0x11000000u) /* ADD/SUB immediate */
+        return execute_add_sub_immediate(machine, instruction, pc);
+    if ((instruction & 0x1f800000u) == 0x12800000u) /* MOVN/Z/K */
+        return execute_move_wide(machine, instruction, pc);
+    if ((instruction & 0x1f000000u) == 0x0a000000u) /* logical shifted register */
+        return execute_logical_register(machine, instruction, pc);
+    if ((instruction & 0x3a000000u) == 0x28000000u) /* LDP/STP */
+        return execute_load_store_pair(machine, instruction, pc);
+    if ((instruction & 0x3b000000u) == 0x39000000u) /* unsigned offset load/store */
+        return execute_load_store_unsigned(machine, instruction, pc);
+    if ((instruction & 0x3b200000u) == 0x38000000u) /* unscaled/pre/post load/store */
+        return execute_load_store_unscaled(machine, instruction, pc);
+    if ((instruction & 0xff000010u) == 0x54000000u) /* B.cond */
+        return execute_branch_conditional(machine, instruction, pc);
+    if ((instruction & 0x7e000000u) == 0x34000000u) /* CBZ/CBNZ */
+        return execute_compare_branch(machine, instruction, pc);
+    if ((instruction & 0x7c000000u) == 0x14000000u) /* B/BL */
+        return execute_branch(machine, instruction, pc);
+    if ((instruction & 0xfffffc1fu) == 0xd61f0000u) { /* BR */
+        machine->cpu.pc = read_x(machine, (instruction >> 5) & 31u);
+        return ANS_OK;
+    }
+    if ((instruction & 0xfffffc1fu) == 0xd63f0000u) { /* BLR */
+        machine->cpu.x[30] = pc + 4u;
+        machine->cpu.pc = read_x(machine, (instruction >> 5) & 31u);
+        return ANS_OK;
+    }
+    if ((instruction & 0xfffffc1fu) == 0xd65f0000u) { /* RET */
+        machine->cpu.pc = read_x(machine, (instruction >> 5) & 31u);
+        return ANS_OK;
+    }
+    if ((instruction & 0xfffff000u) == 0xd5004000u
+            || (instruction & 0xffffffe0u) == 0xd518c000u
+            || (instruction & 0xffffffe0u) == 0xd538c000u
+            || instruction == 0xd5033fdfu
+            || instruction == 0xd5033f9fu
+            || instruction == 0xd5033fbfu)
+        return execute_system(machine, instruction, pc);
+
+    machine->cpu.fault_pc = pc;
+    machine->cpu.fault_instruction = instruction;
+    return ANS_ERR_UNSUPPORTED;
+}
+
+enum ans_status ans_cpu_run(struct ans_machine *machine, uint64_t max_steps,
+                            uint64_t *executed_steps)
+{
+    uint64_t executed = 0u;
+    enum ans_status status = ANS_OK;
+    if (executed_steps != NULL) *executed_steps = 0u;
+    if (machine == NULL || max_steps == 0u) return ANS_ERR_ARGUMENT;
+    if (!machine->initialized || !machine->running) return ANS_ERR_STATE;
+    while (executed < max_steps) {
+        status = ans_cpu_step(machine);
+        if (status != ANS_OK) break;
+        ++executed;
+    }
+    if (status == ANS_CPU_YIELDED || status == ANS_CPU_HALTED) ++executed;
+    if (executed_steps != NULL) *executed_steps = executed;
+    return status;
 }
