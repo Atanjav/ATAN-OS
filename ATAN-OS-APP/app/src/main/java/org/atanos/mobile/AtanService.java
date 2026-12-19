@@ -138,7 +138,7 @@ public final class AtanService extends Service {
             byte[] body = payload.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8);
 
             connection = (HttpURLConnection) new java.net.URL(
-                    "http://127.0.0.1:" + API_PORT + "/api/v1/bootstrap-owner").openConnection();
+                    "http://localhost:" + API_PORT + "/api/v1/bootstrap-owner").openConnection();
             connection.setRequestMethod("POST");
             connection.setConnectTimeout(3000);
             connection.setReadTimeout(7000);
@@ -451,7 +451,7 @@ public final class AtanService extends Service {
             HttpURLConnection connection = null;
             try {
                 connection = (HttpURLConnection) new java.net.URL(
-                        "http://127.0.0.1:" + API_PORT + "/api/status").openConnection();
+                        "http://localhost:" + API_PORT + "/api/status").openConnection();
                 connection.setConnectTimeout(750);
                 connection.setReadTimeout(1000);
                 connection.setRequestMethod("GET");
