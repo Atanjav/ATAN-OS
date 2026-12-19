@@ -617,7 +617,7 @@ static void test_virtio_mmio_block_read_write_flush(void)
     assert(ans_guest_memory_read(&machine, status, &status_byte, 1u) == ANS_OK);
     assert(status_byte == 0u && disk.reads == 1u);
     assert(ans_guest_memory_read(&machine, used + 2u, used_index_bytes, 2u) == ANS_OK);
-    assert(load_u16(used_index_bytes) == 1u);
+    assert((uint16_t)((uint16_t)used_index_bytes[0] | ((uint16_t)used_index_bytes[1] << 8)) == 1u);
 
     build_virtq_descriptor(descriptor_bytes, data, 512u, 1u, 2u);
     assert(ans_guest_memory_write(&machine, desc + 16u, descriptor_bytes, sizeof(descriptor_bytes)) == ANS_OK);
@@ -633,7 +633,7 @@ static void test_virtio_mmio_block_read_write_flush(void)
     assert(ans_guest_memory_read(&machine, status, &status_byte, 1u) == ANS_OK);
     assert(status_byte == 0u && disk.writes == 1u);
     assert(ans_guest_memory_read(&machine, used + 2u, used_index_bytes, 2u) == ANS_OK);
-    assert(load_u16(used_index_bytes) == 2u);
+    assert((uint16_t)((uint16_t)used_index_bytes[0] | ((uint16_t)used_index_bytes[1] << 8)) == 2u);
 
     build_virtq_descriptor(descriptor_bytes, header, 16u, 1u, 2u);
     assert(ans_guest_memory_write(&machine, desc, descriptor_bytes, sizeof(descriptor_bytes)) == ANS_OK);
@@ -647,7 +647,7 @@ static void test_virtio_mmio_block_read_write_flush(void)
     assert(ans_guest_memory_read(&machine, status, &status_byte, 1u) == ANS_OK);
     assert(status_byte == 0u && disk.flushes == 1u);
     assert(ans_guest_memory_read(&machine, used + 2u, used_index_bytes, 2u) == ANS_OK);
-    assert(load_u16(used_index_bytes) == 3u);
+    assert((uint16_t)((uint16_t)used_index_bytes[0] | ((uint16_t)used_index_bytes[1] << 8)) == 3u);
     mmio_read32(&machine, mmio_base + 0x060u, &register_value);
     assert(register_value == 1u);
     ans_machine_destroy(&machine);
