@@ -1,4 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <network-security-config>
     <base-config cleartextTrafficPermitted="false" />
+    <!-- ATAN's internal Python API is bound to 127.0.0.1 only. Permit HTTP
+         exclusively via the reserved localhost name; all LAN/Internet hosts
+         remain HTTPS-only and continue using the pinned TLS gateway. -->
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="false">localhost</domain>
+    </domain-config>
 </network-security-config>
