@@ -80,8 +80,8 @@ chaquopy {
     }
     sourceSets {
         getByName("main") {
-            // Package the same API source used by the desktop/server tests.
-            srcDir("../../ATAN-OS/server")
+            // ATAN-OS-APP/ATAN-SERVER is the canonical API source beside King Control.
+            srcDir("../ATAN-SERVER")
         }
     }
 }
