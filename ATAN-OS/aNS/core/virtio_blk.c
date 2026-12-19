@@ -408,8 +408,6 @@ static enum ans_status virtio_write_register(void *context, uint64_t offset,
                                              size_t width, uint64_t value)
 {
     struct ans_virtio_blk *device = (struct ans_virtio_blk *)context;
-    struct ans_machine *machine;
-    (void)machine;
     if (device == NULL || width != 4u || (offset & 3u) != 0u
             || offset >= MMIO_SIZE)
         return ANS_ERR_ARGUMENT;
