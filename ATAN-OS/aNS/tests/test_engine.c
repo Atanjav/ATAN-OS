@@ -623,6 +623,13 @@ static void test_virtio_mmio_block_read_write_flush(void)
     assert(status_byte == 0u && disk.reads == 1u);
     assert(ans_guest_memory_read(&machine, used + 2u, used_index_bytes, 2u) == ANS_OK);
     assert((uint16_t)((uint16_t)used_index_bytes[0] | ((uint16_t)used_index_bytes[1] << 8)) == 1u);
+    assert(ans_guest_memory_read(&machine, used + 4u, used_element_bytes, 8u) == ANS_OK);
+    assert(used_element_bytes[0] == 0u && used_element_bytes[1] == 0u
+            && used_element_bytes[2] == 0u && used_element_bytes[3] == 0u);
+    assert(((uint32_t)used_element_bytes[4]
+            | ((uint32_t)used_element_bytes[5] << 8)
+            | ((uint32_t)used_element_bytes[6] << 16)
+            | ((uint32_t)used_element_bytes[7] << 24)) == 513u);
 
     build_virtq_descriptor(descriptor_bytes, data, 512u, 1u, 2u);
     assert(ans_guest_memory_write(&machine, desc + 16u, descriptor_bytes, sizeof(descriptor_bytes)) == ANS_OK);
@@ -639,6 +646,9 @@ static void test_virtio_mmio_block_read_write_flush(void)
     assert(status_byte == 0u && disk.writes == 1u);
     assert(ans_guest_memory_read(&machine, used + 2u, used_index_bytes, 2u) == ANS_OK);
     assert((uint16_t)((uint16_t)used_index_bytes[0] | ((uint16_t)used_index_bytes[1] << 8)) == 2u);
+    assert(ans_guest_memory_read(&machine, used + 12u, used_element_bytes, 8u) == ANS_OK);
+    assert(used_element_bytes[4] == 1u && used_element_bytes[5] == 0u
+            && used_element_bytes[6] == 0u && used_element_bytes[7] == 0u);
 
     build_virtq_descriptor(descriptor_bytes, header, 16u, 1u, 2u);
     assert(ans_guest_memory_write(&machine, desc, descriptor_bytes, sizeof(descriptor_bytes)) == ANS_OK);
@@ -653,6 +663,9 @@ static void test_virtio_mmio_block_read_write_flush(void)
     assert(status_byte == 0u && disk.flushes == 1u);
     assert(ans_guest_memory_read(&machine, used + 2u, used_index_bytes, 2u) == ANS_OK);
     assert((uint16_t)((uint16_t)used_index_bytes[0] | ((uint16_t)used_index_bytes[1] << 8)) == 3u);
+    assert(ans_guest_memory_read(&machine, used + 20u, used_element_bytes, 8u) == ANS_OK);
+    assert(used_element_bytes[4] == 1u && used_element_bytes[5] == 0u
+            && used_element_bytes[6] == 0u && used_element_bytes[7] == 0u);
     mmio_read32(&machine, mmio_base + 0x060u, &register_value);
     assert(register_value == 1u);
     ans_machine_destroy(&machine);
