@@ -1,3 +1,4 @@
+#define _POSIX_C_SOURCE 200809L
 #include <jni.h>
 #include <android/log.h>
 
@@ -17,6 +18,7 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include <time.h>
 
 #define ANS_ANDROID_LOG_TAG "ATAN_aNS"
 #define ANS_GUEST_BASE UINT64_C(0x40000000)
@@ -265,7 +267,8 @@ Java_org_atanos_mobile_AtanNativeRuntime_nativeRun(
         ++executed;
         if (status == ANS_OK) continue;
         if (status == ANS_CPU_YIELDED) {
-            (void)usleep(1000u);
+            const struct timespec idle_delay = {0, 1000000L};
+            (void)nanosleep(&idle_delay, NULL);
             status = ANS_OK;
             continue;
         }
