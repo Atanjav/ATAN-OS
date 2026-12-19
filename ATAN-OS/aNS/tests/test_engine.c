@@ -550,7 +550,7 @@ static void test_virtio_mmio_block_read_write_flush(void)
     const uint64_t used = guest_base + 0x980u;
     const uint64_t header = guest_base + 0xa00u;
     const uint64_t data = guest_base + 0xb00u;
-    const uint64_t status = guest_base + 0xc00u;
+    const uint64_t status = guest_base + 0xd00u;
     uint8_t descriptor_bytes[16];
     uint8_t header_bytes[16];
     uint8_t sector_data[512];
