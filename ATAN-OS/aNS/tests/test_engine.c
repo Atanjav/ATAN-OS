@@ -2,10 +2,15 @@
 #include <ans/elf_loader.h>
 #include <ans/pl011.h>
 #include <ans/virtio_blk.h>
+#include <ans/file_block_backend.h>
 
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
+#include <stdlib.h>
+#include <unistd.h>
+#include <fcntl.h>
+#include <sys/stat.h>
 
 static void write_code(struct ans_machine *machine, uint64_t address,
                        const uint32_t *code, size_t count)
@@ -679,6 +684,55 @@ static void test_virtio_mmio_block_read_write_flush(void)
     ans_machine_destroy(&machine);
 }
 
+static void test_persistent_file_block_backend_is_non_destructive(void)
+{
+    char path[] = "/tmp/atan-ans-disk-XXXXXX";
+    const uint64_t disk_bytes = 4096u;
+    struct ans_file_block_backend backend;
+    uint8_t initial[512];
+    uint8_t replacement[512];
+    uint8_t recovered[512];
+    uint8_t too_large[513];
+    int descriptor = mkstemp(path);
+
+    assert(descriptor >= 0);
+    assert(ftruncate(descriptor, (off_t)disk_bytes) == 0);
+    for (size_t i = 0u; i < sizeof(initial); ++i) {
+        initial[i] = (uint8_t)(i ^ 0x3cu);
+        replacement[i] = (uint8_t)(i ^ 0xa7u);
+    }
+    assert(pwrite(descriptor, initial, sizeof(initial), 512) == (ssize_t)sizeof(initial));
+    assert(close(descriptor) == 0);
+
+    assert(ans_file_block_backend_open(path, disk_bytes, &backend) == ANS_OK);
+    assert(backend.block.sector_count == disk_bytes / 512u);
+    assert(backend.block.read(backend.block.context, 1u, 1u, recovered) == ANS_OK);
+    assert(memcmp(initial, recovered, sizeof(initial)) == 0);
+    assert(backend.block.write(backend.block.context, 0u, 1u, replacement) == ANS_OK);
+    assert(backend.block.flush(backend.block.context) == ANS_OK);
+    assert(backend.block.read(backend.block.context, 0u, 1u, recovered) == ANS_OK);
+    assert(memcmp(replacement, recovered, sizeof(replacement)) == 0);
+    assert(backend.block.read(backend.block.context, 7u, 1u, recovered) == ANS_ERR_RANGE);
+    ans_file_block_backend_close(&backend);
+    assert(backend.file_descriptor == -1);
+
+    /* Wrong-size images must be rejected without resizing or rewriting them. */
+    assert(ans_file_block_backend_open(path, disk_bytes + 512u, &backend) == ANS_ERR_RANGE);
+    descriptor = open(path, O_RDONLY);
+    assert(descriptor >= 0);
+    assert(fstat(descriptor, (struct stat[1]){{0}}) == 0);
+    {
+        struct stat metadata;
+        assert(fstat(descriptor, &metadata) == 0);
+        assert(metadata.st_size == (off_t)disk_bytes);
+    }
+    memset(too_large, 0x5a, sizeof(too_large));
+    assert(pread(descriptor, recovered, sizeof(recovered), 0) == (ssize_t)sizeof(recovered));
+    assert(memcmp(recovered, replacement, sizeof(recovered)) == 0);
+    assert(close(descriptor) == 0);
+    assert(unlink(path) == 0);
+}
+
 static void test_unsupported_instruction_is_reported(void)
 {
     struct ans_machine machine = {0};
@@ -712,6 +766,7 @@ int main(void)
     test_address_mapped_mmio_from_cpu();
     test_pl011_uart_mmio_from_cpu();
     test_virtio_mmio_block_read_write_flush();
+    test_persistent_file_block_backend_is_non_destructive();
     test_unsupported_instruction_is_reported();
     puts("PASS: aNS lifecycle, guest memory, AArch64 decode, execution and fault reporting.");
     return 0;
