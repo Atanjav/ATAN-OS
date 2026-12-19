@@ -142,21 +142,22 @@ static enum ans_status publish_used(struct ans_machine *machine,
 {
     uint8_t element[8];
     uint64_t element_address, index_address;
-    if (device->queue_used > UINT64_MAX - 4u
+    if (device->queue_size == 0u || device->queue_used > UINT64_MAX - 4u
             || device->queue_used > UINT64_MAX - 4u
-                - ((uint64_t)(device->last_available_index % device->queue_size) * 8u))
+                - ((uint64_t)(device->last_used_index % device->queue_size) * 8u))
         return ANS_ERR_RANGE;
     element_address = device->queue_used + 4u
-            + ((uint64_t)(device->last_available_index % device->queue_size) * 8u);
+            + ((uint64_t)(device->last_used_index % device->queue_size) * 8u);
     store_u32(element, head);
     store_u32(element + 4u, length);
     if (ans_guest_memory_write(machine, element_address, element, sizeof(element)) != ANS_OK)
         return ANS_ERR_RANGE;
 
     index_address = device->queue_used + 2u;
-    ++device->last_available_index; /* queue indices are 16-bit and wrap naturally */
-    if (guest_write_u16(machine, index_address, device->last_available_index) != ANS_OK)
+    ++device->last_used_index; /* queue indices are 16-bit and wrap naturally */
+    if (guest_write_u16(machine, index_address, device->last_used_index) != ANS_OK)
         return ANS_ERR_RANGE;
+    ++device->last_available_index;
     device->interrupt_status |= 1u;
     return ANS_OK;
 }
@@ -371,6 +372,7 @@ static enum ans_status write_register(struct ans_machine *machine,
             device->queue_avail = 0u;
             device->queue_used = 0u;
             device->last_available_index = 0u;
+            device->last_used_index = 0u;
             device->interrupt_status = 0u;
             device->status = 0u;
             return ANS_OK;
@@ -411,6 +413,29 @@ static enum ans_status virtio_write_register(void *context, uint64_t offset,
     if (device == NULL || width != 4u || (offset & 3u) != 0u
             || offset >= MMIO_SIZE)
         return ANS_ERR_ARGUMENT;
-    /* The machine reference is installed in the opaque context wrapper below. */
-    return ANS_ERR_UNSUPPORTED;
+    return write_register(device->machine, device, (uint32_t)offset, (uint32_t)value);
 }
+
+enum ans_status ans_virtio_blk_attach(struct ans_machine *machine,
+                                      struct ans_virtio_blk *device,
+                                      uint64_t base,
+                                      const struct ans_block_backend *backend)
+{
+    enum ans_status status;
+    if (machine == NULL || device == NULL || backend == NULL
+            || backend->sector_count < 4u || backend->read == NULL
+            || backend->write == NULL || backend->flush == NULL)
+        return ANS_ERR_ARGUMENT;
+    if (!machine->initialized || machine->running) return ANS_ERR_STATE;
+    *device = (struct ans_virtio_blk){0};
+    device->machine = machine;
+    device->backend = *backend;
+    device->capacity = backend->sector_count;
+    device->attached = true;
+    status = ans_machine_map_mmio(machine, base, MMIO_SIZE,
+                                  virtio_read_register,
+                                  virtio_write_register, device);
+    if (status != ANS_OK) device->attached = false;
+    return status;
+}
+
