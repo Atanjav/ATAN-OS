@@ -43,6 +43,9 @@ jobs:
       - name: اختبار وحدة التخزين ونظام الملفات
         working-directory: ATAN-OS
         run: make test-storage
+      - name: اختبار محرك aNS وتعليمات AArch64 الأولية
+        working-directory: ATAN-OS
+        run: make test-ans
       - name: بناء النواة
         working-directory: ATAN-OS
         run: |
