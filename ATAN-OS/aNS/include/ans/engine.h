@@ -29,6 +29,9 @@ struct ans_cpu_state {
     uint64_t sp;
     uint64_t pc;
     uint64_t vbar_el1;
+    uint64_t esr_el1;
+    uint64_t elr_el1;
+    uint64_t far_el1;
     uint64_t daif;
     uint8_t nzcv;
     bool halted;
