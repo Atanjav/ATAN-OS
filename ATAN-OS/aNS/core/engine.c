@@ -894,13 +894,13 @@ enum ans_status ans_cpu_step(struct ans_machine *machine)
     status = ans_guest_memory_read(machine, pc, &instruction, sizeof(instruction));
     if (status != ANS_OK) return status;
 
-    if ((instruction & 0xfffff01fu) == 0xd503201fu) { /* HINT family: NOP/YIELD/... */
-        machine->cpu.pc = pc + 4u;
-        return ANS_OK;
-    }
     if (instruction == 0xd503205fu || instruction == 0xd503207fu) { /* WFE/WFI */
         machine->cpu.pc = pc + 4u;
         return ANS_CPU_YIELDED;
+    }
+    if ((instruction & 0xfffff01fu) == 0xd503201fu) { /* remaining HINT encodings */
+        machine->cpu.pc = pc + 4u;
+        return ANS_OK;
     }
     if ((instruction & 0xffe0001fu) == 0xd4400000u) { /* HLT */
         machine->cpu.pc = pc + 4u;
