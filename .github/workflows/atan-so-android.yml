@@ -31,19 +31,22 @@ jobs:
         with:
           gradle-version: "8.9"
           cache-provider: basic
-      - name: Run unit tests
+      - name: Run unit tests for all ATAN apps
         working-directory: ATAN-OS-APP
-        run: gradle --no-daemon :atan-so:testDebugUnitTest
-      - name: Run lint
+        run: gradle --no-daemon :atan-so:testDebugUnitTest :app:testDebugUnitTest :king-control:testDebugUnitTest
+      - name: Run lint for all ATAN apps
         working-directory: ATAN-OS-APP
-        run: gradle --no-daemon :atan-so:lintDebug
-      - name: Build debug APK
+        run: gradle --no-daemon :atan-so:lintDebug :app:lintDebug :king-control:lintDebug
+      - name: Build all ATAN debug APKs
         working-directory: ATAN-OS-APP
-        run: gradle --no-daemon :atan-so:assembleDebug
-      - name: Upload debug APK
+        run: gradle --no-daemon :atan-so:assembleDebug :app:assembleDebug :king-control:assembleDebug
+      - name: Upload ATAN debug APK suite
         uses: actions/upload-artifact@v4
         with:
-          name: atan-so-debug
-          path: ATAN-OS-APP/atan-so/build/outputs/apk/debug/
+          name: atan-mobile-suite-debug
+          path: |
+            ATAN-OS-APP/atan-so/build/outputs/apk/debug/
+            ATAN-OS-APP/app/build/outputs/apk/debug/
+            ATAN-OS-APP/king-control/build/outputs/apk/debug/
           if-no-files-found: error
           retention-days: 7
