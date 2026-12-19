@@ -344,7 +344,7 @@ static enum ans_status execute_load_store_unscaled(struct ans_machine *machine,
     if (offset < 0 && base < (uint64_t)(-offset)) return ANS_ERR_RANGE;
     if (offset > 0 && base > UINT64_MAX - (uint64_t)offset) return ANS_ERR_RANGE;
     updated = base + (uint64_t)offset;
-    address = mode == 3u ? updated : base; /* pre-index or offset; post uses base */
+    address = mode == 1u ? base : updated; /* post uses base; offset/pre use updated */
     if (opc == 0u) {
         value = read_x(machine, rt);
         status = store_integer(machine, address, size, value);
