@@ -143,6 +143,30 @@ static void test_shifted_arithmetic_and_unsigned_branch(void)
     ans_machine_destroy(&machine);
 }
 
+static void test_unscaled_load_store_negative_offset(void)
+{
+    struct ans_machine machine = {0};
+    const uint64_t guest_base = UINT64_C(0x40000000);
+    const uint64_t code_address = guest_base + 0x240u;
+    const uint32_t code[] = {
+        0xd2800aa0u, /* movz x0, #0x55 */
+        0xf81f8040u, /* stur x0, [x2, #-8] */
+        0xf85f8041u, /* ldur x1, [x2, #-8] */
+        0xd503205fu  /* wfe */
+    };
+    uint64_t executed = 0u;
+
+    assert(ans_machine_init_at(&machine, guest_base, 4096u) == ANS_OK);
+    write_code(&machine, code_address, code, sizeof(code) / sizeof(code[0]));
+    machine.cpu.x[2] = guest_base + 0x208u;
+    assert(ans_machine_set_entry(&machine, code_address) == ANS_OK);
+    assert(ans_machine_start(&machine) == ANS_OK);
+    assert(ans_cpu_run(&machine, 8u, &executed) == ANS_CPU_YIELDED);
+    assert(machine.cpu.x[1] == 0x55u);
+    assert(executed == 4u);
+    ans_machine_destroy(&machine);
+}
+
 static void test_unsupported_instruction_is_reported(void)
 {
     struct ans_machine machine = {0};
@@ -167,6 +191,7 @@ int main(void)
     test_integer_execution_and_conditional_branch();
     test_adrp_and_add_sp();
     test_shifted_arithmetic_and_unsigned_branch();
+    test_unscaled_load_store_negative_offset();
     test_unsupported_instruction_is_reported();
     puts("PASS: aNS lifecycle, guest memory, AArch64 decode, execution and fault reporting.");
     return 0;
