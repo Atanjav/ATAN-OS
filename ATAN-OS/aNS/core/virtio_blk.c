@@ -107,14 +107,6 @@ static enum ans_status guest_write_u16(struct ans_machine *machine,
     return ans_guest_memory_write(machine, address, bytes, sizeof(bytes));
 }
 
-static enum ans_status guest_write_u32(struct ans_machine *machine,
-                                       uint64_t address, uint32_t value)
-{
-    uint8_t bytes[4];
-    store_u32(bytes, value);
-    return ans_guest_memory_write(machine, address, bytes, sizeof(bytes));
-}
-
 static enum ans_status load_descriptor(const struct ans_machine *machine,
                                        const struct ans_virtio_blk *device,
                                        uint16_t index,
