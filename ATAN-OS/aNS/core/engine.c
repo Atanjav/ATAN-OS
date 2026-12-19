@@ -216,6 +216,54 @@ static enum ans_status execute_move_wide(struct ans_machine *machine,
     return ANS_OK;
 }
 
+static enum ans_status execute_add_sub_shifted(struct ans_machine *machine,
+                                                    uint32_t instruction,
+                                                    uint64_t pc)
+{
+    bool is_64 = (instruction >> 31) != 0u;
+    bool subtract = ((instruction >> 30) & 1u) != 0u;
+    bool set_flags = ((instruction >> 29) & 1u) != 0u;
+    unsigned shift_type = (instruction >> 22) & 3u;
+    unsigned rm = (instruction >> 16) & 31u;
+    unsigned amount = (instruction >> 10) & 0x3fu;
+    unsigned rn = (instruction >> 5) & 31u;
+    unsigned rd = instruction & 31u;
+    unsigned width = is_64 ? 64u : 32u;
+    uint64_t mask = width_mask(is_64);
+    uint64_t left = read_x(machine, rn) & mask;
+    uint64_t right = read_x(machine, rm) & mask;
+    uint64_t result;
+
+    if (shift_type == 3u || amount >= width) return ANS_ERR_UNSUPPORTED;
+    if (shift_type == 0u) {
+        right = (right << amount) & mask;
+    } else if (shift_type == 1u) {
+        right >>= amount;
+    } else if (amount != 0u) {
+        if (is_64) {
+            if ((right & (UINT64_C(1) << 63)) != 0u)
+                right = (right >> amount) | (UINT64_MAX << (64u - amount));
+            else
+                right >>= amount;
+        } else {
+            uint32_t value = (uint32_t)right;
+            if ((value & UINT32_C(0x80000000)) != 0u)
+                value = (value >> amount) | (UINT32_MAX << (32u - amount));
+            else
+                value >>= amount;
+            right = value;
+        }
+    }
+    result = (subtract ? left - right : left + right) & mask;
+    if (set_flags) {
+        if (subtract) set_sub_flags(machine, left, right, result, is_64);
+        else set_add_flags(machine, left, right, result, is_64);
+    }
+    write_x(machine, rd, result, is_64);
+    machine->cpu.pc = pc + 4u;
+    return ANS_OK;
+}
+
 static enum ans_status execute_logical_register(struct ans_machine *machine,
                                                 uint32_t instruction,
                                                 uint64_t pc)
@@ -468,7 +516,7 @@ enum ans_status ans_machine_set_entry(struct ans_machine *machine, uint64_t entr
     if (machine == NULL) return ANS_ERR_ARGUMENT;
     if (!machine->initialized || machine->running) return ANS_ERR_STATE;
     if ((entry & 3u) != 0u) return ANS_ERR_ALIGNMENT;
-    if (entry < machine->guest_base
+    if (machine->ram_size < 4u || entry < machine->guest_base
             || entry - machine->guest_base > (uint64_t)machine->ram_size - 4u)
         return ANS_ERR_RANGE;
     machine->cpu.pc = entry;
@@ -546,6 +594,8 @@ enum ans_status ans_cpu_step(struct ans_machine *machine)
         return execute_add_sub_immediate(machine, instruction, pc);
     if ((instruction & 0x1f800000u) == 0x12800000u) /* MOVN/Z/K */
         return execute_move_wide(machine, instruction, pc);
+    if ((instruction & 0x1f200000u) == 0x0b000000u) /* ADD/SUB shifted register */
+        return execute_add_sub_shifted(machine, instruction, pc);
     if ((instruction & 0x1f000000u) == 0x0a000000u) /* logical shifted register */
         return execute_logical_register(machine, instruction, pc);
     if ((instruction & 0x3a000000u) == 0x28000000u) /* LDP/STP */
@@ -573,7 +623,7 @@ enum ans_status ans_cpu_step(struct ans_machine *machine)
         machine->cpu.pc = read_x(machine, (instruction >> 5) & 31u);
         return ANS_OK;
     }
-    if ((instruction & 0xfffff000u) == 0xd5004000u
+    if ((instruction & 0xfffff0ffu) == 0xd50340dfu
             || (instruction & 0xffffffe0u) == 0xd518c000u
             || (instruction & 0xffffffe0u) == 0xd538c000u
             || instruction == 0xd5033fdfu
