@@ -1016,7 +1016,8 @@ public final class KingControlActivity extends Activity {
                 && !systemSignature.startsWith("تعذر")
                 && systemSignature.equals(controlSignature);
         String report = "فحص سلامة حزم ATAN المحلية"
-                + "\nحزمة ATAN OS المفحوصة: " + systemPackage\nتوقيع تطبيق ATAN OS: " + systemSignature
+                + "\nحزمة ATAN OS المفحوصة: " + systemPackage
+                + "\nتوقيع تطبيق ATAN OS: " + systemSignature
                 + "\nتوقيع مركز الملك: " + controlSignature
                 + "\nتطابق شهادة التوقيع: " + (signaturesMatch ? "نعم" : "غير مؤكد")
                 + "\n\nحدود الفحص: يقرأ هذا الفحص شهادة توقيع الحزمتين فقط. لا يفحص التطبيقات الأخرى أو ملفاتها، ولا يثبت خلو Android من الهجمات."
