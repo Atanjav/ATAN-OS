@@ -60,8 +60,8 @@ import java.util.Locale;
 
 // ATAN OS Mobile dashboard revision 0.7.0
 public class MainActivity extends FragmentActivity {
-    private static final String REPO_API = "https://api.github.com/repos/Atanjav/atan-done-android";
-    private static final String SOURCE_ZIP = "https://github.com/Atanjav/atan-done-android/archive/refs/heads/feature/atan-os-android-app.zip";
+    private static final String REPO_API = "https://api.github.com/repos/Atanjav/ATAN-OS";
+    private static final String SOURCE_ZIP = "https://github.com/Atanjav/ATAN-OS/archive/refs/heads/main.zip";
     private static final int BG = 0xFF160D27, PANEL = 0xFF21143A, PANEL2 = 0xFF2B1B49;
     private static final int ACCENT = 0xFFB58CFF, WHITE = 0xFFF4F0FF, MUTED = 0xFFC8B9DD;
     private LinearLayout page;
