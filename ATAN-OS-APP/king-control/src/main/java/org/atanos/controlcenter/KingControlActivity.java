@@ -89,7 +89,9 @@ public final class KingControlActivity extends Activity {
             if (msg.what == MSG_BOOTSTRAP_OWNER) {
                 ownerBootstrapPending = false;
                 if (!b.getBoolean("authorized", false)) {
-                    setStatus(b.getString("result", "رفضت خدمة ATAN تهيئة حساب المالك."));
+                    String failure = b.getString("result", "رفضت خدمة ATAN تهيئة حساب المالك.");
+                    setStatus(failure);
+                    if ("owner_already_exists".equals(failure)) awaitSystemApiReady();
                     return;
                 }
                 String newToken = b.getString("owner_token", "");
@@ -176,7 +178,10 @@ public final class KingControlActivity extends Activity {
                         if (isFinishing()) return;
                         if (token != null) restoreSession();
                         else if (!ownerExists) buildOwnerBootstrapScreen();
-                        else refreshPublicStatus();
+                        else {
+                            buildLoginScreen();
+                            refreshPublicStatus();
+                        }
                     });
                     return;
                 } catch (Exception error) {
@@ -305,6 +310,9 @@ public final class KingControlActivity extends Activity {
         Button retryConnection = button("إعادة الاتصال بخدمة ATAN");
         retryConnection.setOnClickListener(v -> connectManagementService());
         root.addView(retryConnection, params(-1, dp(50), 0, 0, 0, 8));
+        Button recheckSetup = button("إعادة فحص وجود حساب المالك");
+        recheckSetup.setOnClickListener(v -> awaitSystemApiReady());
+        root.addView(recheckSetup, params(-1, dp(50), 0, 0, 0, 8));
 
         details = text("سيتم إنشاء حساب واحد فقط بدور owner، ثم يتحقق King Control من الجلسة عبر HTTPS ويحفظها محلياً بشكل مشفر.",
                 13, Color.LTGRAY, false);
