@@ -845,6 +845,52 @@ enum ans_status ans_machine_set_entry(struct ans_machine *machine, uint64_t entr
     return ANS_OK;
 }
 
+enum ans_status ans_machine_map_mmio(struct ans_machine *machine,
+                                     uint64_t base, uint64_t size,
+                                     ans_mmio_read_fn read_callback,
+                                     ans_mmio_write_fn write_callback,
+                                     void *context)
+{
+    uint64_t end;
+    if (machine == NULL || size == 0u
+            || (read_callback == NULL && write_callback == NULL))
+        return ANS_ERR_ARGUMENT;
+    if (!machine->initialized || machine->running) return ANS_ERR_STATE;
+    if (base > UINT64_MAX - size) return ANS_ERR_RANGE;
+    end = base + size;
+    if (base < machine->guest_base + (uint64_t)machine->ram_size
+            && machine->guest_base < end)
+        return ANS_ERR_RANGE;
+    if (machine->mmio_count >= ANS_MAX_MMIO_REGIONS) return ANS_ERR_MEMORY;
+    for (size_t i = 0u; i < machine->mmio_count; ++i) {
+        uint64_t existing_end = machine->mmio[i].base + machine->mmio[i].size;
+        if (base < existing_end && machine->mmio[i].base < end)
+            return ANS_ERR_RANGE;
+    }
+    machine->mmio[machine->mmio_count].base = base;
+    machine->mmio[machine->mmio_count].size = size;
+    machine->mmio[machine->mmio_count].read = read_callback;
+    machine->mmio[machine->mmio_count].write = write_callback;
+    machine->mmio[machine->mmio_count].context = context;
+    ++machine->mmio_count;
+    return ANS_OK;
+}
+
+static const struct ans_mmio_region *find_mmio_region(
+        const struct ans_machine *machine, uint64_t address, size_t length)
+{
+    if (machine == NULL || length == 0u) return NULL;
+    for (size_t i = 0u; i < machine->mmio_count; ++i) {
+        const struct ans_mmio_region *region = &machine->mmio[i];
+        if (address >= region->base) {
+            uint64_t offset = address - region->base;
+            if (offset <= region->size && (uint64_t)length <= region->size - offset)
+                return region;
+        }
+    }
+    return NULL;
+}
+
 static enum ans_status validate_range(const struct ans_machine *machine,
                                       uint64_t address, const void *buffer,
                                       size_t length)
@@ -864,7 +910,21 @@ enum ans_status ans_guest_memory_read(const struct ans_machine *machine,
                                       uint64_t address, void *destination,
                                       size_t length)
 {
-    enum ans_status status = validate_range(machine, address, destination, length);
+    const struct ans_mmio_region *region;
+    enum ans_status status;
+    if (machine == NULL || destination == NULL || length == 0u) return ANS_ERR_ARGUMENT;
+    if (!machine->initialized || machine->ram == NULL) return ANS_ERR_STATE;
+    region = find_mmio_region(machine, address, length);
+    if (region != NULL) {
+        uint64_t value = 0u;
+        if (region->read == NULL || length > sizeof(value)
+                || (length != 1u && length != 2u && length != 4u && length != 8u))
+            return ANS_ERR_UNSUPPORTED;
+        status = region->read(region->context, address - region->base, length, &value);
+        if (status == ANS_OK) memcpy(destination, &value, length);
+        return status;
+    }
+    status = validate_range(machine, address, destination, length);
     if (status != ANS_OK) return status;
     memcpy(destination, machine->ram + (size_t)(address - machine->guest_base), length);
     return ANS_OK;
@@ -874,7 +934,20 @@ enum ans_status ans_guest_memory_write(struct ans_machine *machine,
                                        uint64_t address, const void *source,
                                        size_t length)
 {
-    enum ans_status status = validate_range(machine, address, source, length);
+    const struct ans_mmio_region *region;
+    enum ans_status status;
+    if (machine == NULL || source == NULL || length == 0u) return ANS_ERR_ARGUMENT;
+    if (!machine->initialized || machine->ram == NULL) return ANS_ERR_STATE;
+    region = find_mmio_region(machine, address, length);
+    if (region != NULL) {
+        uint64_t value = 0u;
+        if (region->write == NULL || length > sizeof(value)
+                || (length != 1u && length != 2u && length != 4u && length != 8u))
+            return ANS_ERR_UNSUPPORTED;
+        memcpy(&value, source, length);
+        return region->write(region->context, address - region->base, length, value);
+    }
+    status = validate_range(machine, address, source, length);
     if (status != ANS_OK) return status;
     memcpy(machine->ram + (size_t)(address - machine->guest_base), source, length);
     return ANS_OK;
