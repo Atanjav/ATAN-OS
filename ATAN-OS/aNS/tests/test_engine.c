@@ -576,10 +576,10 @@ static void test_virtio_mmio_block_read_write_flush(void)
     mmio_read32(&machine, mmio_base + 0x034u, &register_value);
     assert(register_value == 8u);
 
-    mmio_write32(&machine, mmio_base + 0x014u, 0u);
-    mmio_write32(&machine, mmio_base + 0x024u, 1u << 9);
+    mmio_write32(&machine, mmio_base + 0x024u, 0u);
+    mmio_write32(&machine, mmio_base + 0x020u, 1u << 9);
     mmio_write32(&machine, mmio_base + 0x024u, 1u);
-    mmio_write32(&machine, mmio_base + 0x024u, 1u);
+    mmio_write32(&machine, mmio_base + 0x020u, 1u);
     mmio_write32(&machine, mmio_base + 0x070u, 1u);
     mmio_write32(&machine, mmio_base + 0x070u, 3u);
     mmio_write32(&machine, mmio_base + 0x070u, 11u);
