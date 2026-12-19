@@ -1481,6 +1481,11 @@ public final class KingControlActivity extends Activity {
     private void connectManagementService() {
         try {
             if (bound && serviceMessenger != null) return;
+            if (bound) {
+                try { unbindService(serviceConnection); } catch (Exception ignored) { }
+                bound = false;
+                serviceMessenger = null;
+            }
             // Prefer the production ATAN OS package when both release and test builds are installed.
             String targetPackage = getPackageManager().getLaunchIntentForPackage("org.atanos.system") != null
                     ? "org.atanos.system" : "org.atanos.system.test";
