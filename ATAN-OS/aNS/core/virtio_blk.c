@@ -46,6 +46,9 @@
 #define REG_CONFIG_GENERATION   0x0fcu
 #define REG_CONFIG              0x100u
 #define MMIO_SIZE               0x200u
+#define MMIO_STRIDE             0x200u
+#define MMIO_SLOTS              32u
+#define MMIO_APERTURE_SIZE      (MMIO_STRIDE * MMIO_SLOTS)
 
 struct virtq_descriptor {
     uint64_t address;
@@ -223,7 +226,7 @@ static enum ans_status process_request(struct ans_machine *machine,
             if (io_status == ANS_OK)
                 io_status = device->backend.write(device->backend.context,
                         header.sector, 1u, data);
-            if (io_status == ANS_OK) used_length += sizeof(data);
+            /* For OUT, the device does not write the read-only data descriptor. */
         }
     } else if (header.type == VIRTIO_BLK_T_FLUSH && device->backend.flush != NULL) {
         io_status = device->backend.flush(device->backend.context);
@@ -389,10 +392,13 @@ static enum ans_status virtio_read_register(void *context, uint64_t offset,
                                             size_t width, uint64_t *value)
 {
     const struct ans_virtio_blk *device = (const struct ans_virtio_blk *)context;
+    uint64_t slot = offset / MMIO_STRIDE;
+    uint32_t register_offset = (uint32_t)(offset % MMIO_STRIDE);
     if (device == NULL || value == NULL || width != 4u
-            || (offset & 3u) != 0u || offset >= MMIO_SIZE)
+            || (offset & 3u) != 0u || slot >= MMIO_SLOTS)
         return ANS_ERR_ARGUMENT;
-    *value = read_register(device, (uint32_t)offset);
+    /* The kernel probes all 32 legacy slots. Unpopulated slots read as zero. */
+    *value = slot == 0u ? read_register(device, register_offset) : 0u;
     return ANS_OK;
 }
 
@@ -400,10 +406,13 @@ static enum ans_status virtio_write_register(void *context, uint64_t offset,
                                              size_t width, uint64_t value)
 {
     struct ans_virtio_blk *device = (struct ans_virtio_blk *)context;
+    uint64_t slot = offset / MMIO_STRIDE;
+    uint32_t register_offset = (uint32_t)(offset % MMIO_STRIDE);
     if (device == NULL || width != 4u || (offset & 3u) != 0u
-            || offset >= MMIO_SIZE)
+            || slot >= MMIO_SLOTS)
         return ANS_ERR_ARGUMENT;
-    return write_register(device->machine, device, (uint32_t)offset, (uint32_t)value);
+    if (slot != 0u) return ANS_OK;
+    return write_register(device->machine, device, register_offset, (uint32_t)value);
 }
 
 enum ans_status ans_virtio_blk_attach(struct ans_machine *machine,
@@ -413,8 +422,9 @@ enum ans_status ans_virtio_blk_attach(struct ans_machine *machine,
 {
     enum ans_status status;
     if (machine == NULL || device == NULL || backend == NULL
-            || backend->sector_count < 4u || backend->read == NULL
-            || backend->write == NULL || backend->flush == NULL)
+            || backend->sector_count < 4u || backend->sector_count > UINT32_MAX
+            || backend->read == NULL || backend->write == NULL
+            || backend->flush == NULL)
         return ANS_ERR_ARGUMENT;
     if (!machine->initialized || machine->running) return ANS_ERR_STATE;
     *device = (struct ans_virtio_blk){0};
@@ -422,7 +432,7 @@ enum ans_status ans_virtio_blk_attach(struct ans_machine *machine,
     device->backend = *backend;
     device->capacity = backend->sector_count;
     device->attached = true;
-    status = ans_machine_map_mmio(machine, base, MMIO_SIZE,
+    status = ans_machine_map_mmio(machine, base, MMIO_APERTURE_SIZE,
                                   virtio_read_register,
                                   virtio_write_register, device);
     if (status != ANS_OK) device->attached = false;
