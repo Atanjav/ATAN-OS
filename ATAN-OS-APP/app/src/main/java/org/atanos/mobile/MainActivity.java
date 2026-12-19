@@ -29,6 +29,7 @@ import android.view.View;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.graphics.BitmapFactory;
+import android.graphics.Typeface;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.HorizontalScrollView;
@@ -314,12 +315,12 @@ public class MainActivity extends FragmentActivity {
 
         TextView brand = text("ATAN OS  •  نظام أتان", 17, ACCENT);
         brand.setGravity(Gravity.CENTER);
-        brand.setTypeface(null, 1);
+        brand.setTypeface(null, Typeface.BOLD);
         page.addView(brand);
         TextView heading = text(title, 25, WHITE);
         heading.setGravity(Gravity.CENTER);
         heading.setPadding(0, dp(10), 0, dp(2));
-        heading.setTypeface(null, 1);
+        heading.setTypeface(null, Typeface.BOLD);
         page.addView(heading);
         TextView sub = text(subtitle, 14, MUTED);
         sub.setGravity(Gravity.CENTER);
@@ -369,7 +370,7 @@ public class MainActivity extends FragmentActivity {
 
         // Keep owner identity and session details out of the ordinary app navigation.
         TextView appLabel = text("ATAN OS", 18, WHITE);
-        appLabel.setTypeface(null, 1);
+        appLabel.setTypeface(null, Typeface.BOLD);
         appLabel.setGravity(Gravity.CENTER);
         drawer.addView(appLabel);
         TextView state = text("واجهة التطبيق", 12, ACCENT);
@@ -410,7 +411,7 @@ public class MainActivity extends FragmentActivity {
         card.setPadding(dp(15), dp(12), dp(15), dp(13)); card.setBackgroundColor(PANEL);
         LinearLayout.LayoutParams cp = new LinearLayout.LayoutParams(-1, -2);
         cp.topMargin = dp(9); page.addView(card, cp);
-        TextView h = text(title, 17, WHITE); h.setTypeface(null, 1); card.addView(h);
+        TextView h = text(title, 17, WHITE); h.setTypeface(null, Typeface.BOLD); card.addView(h);
         TextView b = text(body, 14, MUTED); b.setPadding(0, dp(7), 0, 0); card.addView(b);
     }
 
