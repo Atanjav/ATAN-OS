@@ -37,8 +37,8 @@ $(BUILD)/test-storage: tests/test_storage.c $(STORAGE_SOURCES) | $(BUILD)
 	$(HOST_CC) $(HOST_CFLAGS) $^ -o $@
 test-storage: $(BUILD)/test-storage
 	./$(BUILD)/test-storage
-$(BUILD)/test-ans: aNS/tests/test_engine.c aNS/core/engine.c aNS/core/elf_loader.c aNS/core/pl011.c aNS/include/ans/engine.h aNS/include/ans/elf_loader.h aNS/include/ans/pl011.h | $(BUILD)
-	$(HOST_CC) $(HOST_CFLAGS) -IaNS/include aNS/tests/test_engine.c aNS/core/engine.c aNS/core/elf_loader.c aNS/core/pl011.c -o $@
+$(BUILD)/test-ans: aNS/tests/test_engine.c aNS/core/engine.c aNS/core/elf_loader.c aNS/core/pl011.c aNS/core/virtio_blk.c aNS/include/ans/engine.h aNS/include/ans/elf_loader.h aNS/include/ans/pl011.h aNS/include/ans/virtio_blk.h | $(BUILD)
+	$(HOST_CC) $(HOST_CFLAGS) -IaNS/include aNS/tests/test_engine.c aNS/core/engine.c aNS/core/elf_loader.c aNS/core/pl011.c aNS/core/virtio_blk.c -o $@
 test-ans: $(BUILD)/test-ans
 	./$(BUILD)/test-ans
 clean:
