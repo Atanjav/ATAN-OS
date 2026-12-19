@@ -155,26 +155,10 @@ public class MainActivity extends FragmentActivity {
         ownerPrefs = getSharedPreferences("atan_owner_account", MODE_PRIVATE);
         profilePrefs = getSharedPreferences("atan_user_profile", MODE_PRIVATE);
         AtanService.start(this);
-        startCentralGateway();
         startPage("تهيئة ATAN OS", "التحقق من الملف الشخصي المحلي…");
         status.setText("جارٍ التحقق من وجود ملفك الشخصي.");
         if (profilePrefs.getBoolean("profile_created", false)) showHome();
         else showCreateProfile();
-    }
-
-    /** Start the signature-protected TLS gateway shipped with King Control Center. */
-    private void startCentralGateway() {
-        try {
-            // Prefer the production package when both release and test builds are installed.
-            String controlPackage = getPackageManager().getLaunchIntentForPackage("org.atanos.controlcenter") != null
-                    ? "org.atanos.controlcenter" : "org.atanos.controlcenter.test";
-            Intent intent = new Intent();
-            intent.setClassName(controlPackage, "org.atanos.controlcenter.EmbeddedServerService");
-            if (Build.VERSION.SDK_INT >= 26) startForegroundService(intent); else startService(intent);
-        } catch (Exception error) {
-            android.util.Log.e("ATAN_OS", "Unable to start central HTTPS gateway", error);
-            if (status != null) status.setText("بوابة HTTPS المركزية غير متاحة. تأكد من تثبيت ATAN King Control Center.");
-        }
     }
 
     private void resolveInitialScreen() {
