@@ -187,7 +187,7 @@ public class MainActivity extends FragmentActivity {
                     boolean ownerExists = setup.optBoolean("owner_exists", false);
                     runOnUiThread(() -> {
                         if (isFinishing()) return;
-                        if (ownerExists) restoreOwnerSession();
+                        if (ownerExists) showHome();
                         else showCreateOwner();
                     });
                     return;
@@ -488,79 +488,27 @@ public class MainActivity extends FragmentActivity {
     }
 
     private void showCreateOwner() {
-        AtanService.start(this);
-        startPage("إعداد حساب ATAN OS", "أنشئ حساب المالك الأول على خادم الهاتف المحلي");
-        addCard("حساب الملك", "أنشئ حساب المالك مرة واحدة بكلمة مرور قوية، ثم أكد هويتك ببصمة Android. لا يمكن إنشاء مالك ثانٍ بعد تهيئة الأول.");
-        addCard("الخصوصية والصلاحيات", "خادم الحسابات الداخلي يبقى على loopback، وتصل إليه التطبيقات والأجهزة عبر بوابة HTTPS المشفرة مع التحقق من شهادة ATAN وصلاحيات الحساب.");
-        addAction("إنشاء حساب الملك الأول", this::promptCreateOwnerAccount);
-        status.setText("لا يوجد حساب ملك في قاعدة البيانات. أنشئ الحساب الأول للبدء.");
+        startPage("إعداد ATAN OS", "إعداد حساب المالك يتم حصرياً من مركز التحكم المنفصل");
+        addCard("حساب المالك", "لا ينشئ تطبيق ATAN OS حسابات المالك ولا يحتفظ بمفتاح تهيئة الخادم. افتح ATAN King Control لإنشاء المالك الأول مرة واحدة.");
+        addCard("فصل الصلاحيات", "تطبيق ATAN OS هو الواجهة العادية. تسجيل دخول المالك وإدارة ATAN Service وATAN Server والصلاحيات تبقى في ATAN King Control.");
+        addAction("فتح ATAN King Control", this::openKingControl);
+        status.setText("لم يتم إنشاء حساب مالك بعد. تابع الإعداد من ATAN King Control.");
     }
 
-    private void promptCreateOwnerAccount() {
-        LinearLayout form = new LinearLayout(this);
-        form.setOrientation(LinearLayout.VERTICAL);
-        EditText username = new EditText(this);
-        username.setSingleLine(true);
-        username.setHint("اسم حساب الملك");
-        EditText display = new EditText(this);
-        display.setSingleLine(true);
-        display.setHint("اسم العرض (اختياري)");
-        EditText password = new EditText(this);
-        password.setSingleLine(true);
-        password.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
-        password.setHint("كلمة مرور قوية — 12 محرفاً على الأقل");
-        form.addView(username);
-        form.addView(display);
-        form.addView(password);
-        new AlertDialog.Builder(this).setTitle("إنشاء حساب الملك")
-            .setMessage("سيُنشأ حساب مالك واحد داخل قاعدة بيانات ATAN المحلية.")
-            .setView(form)
-            .setNegativeButton("إلغاء", null)
-            .setPositiveButton("إنشاء والتحقق بالبصمة", (dialog, which) -> {
-                String user = username.getText().toString().trim();
-                String name = display.getText().toString().trim();
-                String pass = password.getText().toString();
-                if (user.isEmpty() || user.length() > 32 || pass.length() < 12) {
-                    if (status != null) status.setText("أدخل اسماً صالحاً وكلمة مرور من 12 محرفاً على الأقل.");
-                    return;
-                }
-                String bootstrapKey = getSharedPreferences("atan_runtime_security", MODE_PRIVATE)
-                    .getString("api_token_secret", "");
-                if (bootstrapKey.length() < 40) {
-                    status.setText("مفتاح تهيئة الخادم غير جاهز. أعد تشغيل خدمة ATAN ثم حاول.");
-                    return;
-                }
-                status.setText("جارٍ إنشاء حساب الملك على الخادم المحلي…");
-                new Thread(() -> {
-                    try {
-                        JSONObject body = new JSONObject();
-                        body.put("bootstrap_key", bootstrapKey);
-                        body.put("username", user);
-                        body.put("display_name", name.isEmpty() ? "مالك ATAN" : name);
-                        body.put("password", pass);
-                        JSONObject result = atanApiRequest("https://127.0.0.1:18765",
-                            "POST", "/api/v1/bootstrap-owner", null, body);
-                        JSONObject account = result.getJSONObject("user");
-                        atanServerBaseUrl = "https://127.0.0.1:18765";
-                        atanServerToken = result.getString("token");
-                        atanServerRole = account.optString("role");
-                        atanServerUsername = account.optString("username");
-                        startPresenceHeartbeat();
-                        runOnUiThread(() -> {
-                            if (!"owner".equals(atanServerRole)) {
-                                status.setText("رفض الخادم إنشاء دور المالك؛ لم تُمنح أي صلاحيات.");
-                                return;
-                            }
-                            status.setText("تم إنشاء حساب الخادم. أكّد الآن بصمتك لتفعيل جلسة الملك.");
-                            authenticateOwner(true);
-                        });
-                    } catch (Exception error) {
-                        runOnUiThread(() -> {
-                            if (status != null) status.setText("تعذر إنشاء حساب الملك: " + error.getMessage());
-                        });
-                    }
-                }, "atan-owner-bootstrap").start();
-            }).show();
+    private void openKingControl() {
+        String packageName = getPackageManager().getLaunchIntentForPackage("org.atanos.controlcenter") != null
+                ? "org.atanos.controlcenter" : "org.atanos.controlcenter.test";
+        Intent launch = getPackageManager().getLaunchIntentForPackage(packageName);
+        if (launch == null) {
+            status.setText("تطبيق ATAN King Control غير مثبت. ثبّت حزمة ATAN King Control مع ATAN OS أولاً.");
+            return;
+        }
+        try {
+            startActivity(launch);
+        } catch (Exception error) {
+            status.setText("تعذر فتح ATAN King Control: "
+                    + (error.getMessage() == null ? error.getClass().getSimpleName() : error.getMessage()));
+        }
     }
 
     private void openAtanLogin() {
