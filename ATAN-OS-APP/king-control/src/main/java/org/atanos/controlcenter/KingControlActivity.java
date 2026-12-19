@@ -74,17 +74,55 @@ public final class KingControlActivity extends Activity {
         }
     };
     private JSONObject dashboardOwner;
+    private static final int MSG_GET_STATUS = 1;
+    private static final int MSG_START_KERNEL = 2;
+    private static final int MSG_STOP_KERNEL = 3;
+    private static final int MSG_BOOTSTRAP_OWNER = 4;
     private String token;
     private Messenger serviceMessenger;
     private boolean bound;
+    private boolean ownerBootstrapPending;
+    private EditText bootstrapUsernameInput, bootstrapDisplayInput, bootstrapPasswordInput;
     private final Messenger replyMessenger = new Messenger(new Handler(Looper.getMainLooper()) {
         @Override public void handleMessage(Message msg) {
             Bundle b = msg.getData();
+            if (msg.what == MSG_BOOTSTRAP_OWNER) {
+                ownerBootstrapPending = false;
+                if (!b.getBoolean("authorized", false)) {
+                    setStatus(b.getString("result", "رفضت خدمة ATAN تهيئة حساب المالك."));
+                    return;
+                }
+                String newToken = b.getString("owner_token", "");
+                String newUsername = b.getString("owner_username", "");
+                if (newToken.length() < 24 || newUsername.isEmpty()) {
+                    setStatus("استجابة تهيئة المالك لا تحتوي جلسة كاملة.");
+                    return;
+                }
+                io.execute(() -> {
+                    try {
+                        JSONObject me = request(DEFAULT_API, "GET", "/api/v1/me", newToken, null);
+                        JSONObject owner = me.getJSONObject("user");
+                        if (!"owner".equals(owner.optString("role"))) {
+                            throw new SecurityException("الخادم لم يؤكد دور المالك.");
+                        }
+                        TokenStore.save(KingControlActivity.this, newToken);
+                        token = newToken;
+                        runOnUiThread(() -> {
+                            if (bootstrapPasswordInput != null) bootstrapPasswordInput.setText("");
+                            setStatus("تم إنشاء حساب المالك واستعادة جلسته الموثقة.");
+                            showDashboard(owner, DEFAULT_API);
+                        });
+                    } catch (Exception error) {
+                        runOnUiThread(() -> setStatus("تعذر حفظ جلسة المالك بعد التهيئة: " + safeMessage(error)));
+                    }
+                });
+                return;
+            }
             if (!b.getBoolean("authorized", true)) {
                 setStatus(b.getString("result", "رفضت خدمة ATAN الأمر."));
                 return;
             }
-            if (details != null && msg.what == 1) {
+            if (details != null && msg.what == MSG_GET_STATUS) {
                 String report = "خدمة ATAN: " + b.getString("service_state", "غير معروف") + "\n"
                     + "خادم الحسابات: " + b.getString("api_state", "غير معروف") + "\n"
                     + "النواة/QEMU: " + b.getString("kernel_state", "غير معروف") + "\n\n"
@@ -97,7 +135,8 @@ public final class KingControlActivity extends Activity {
     private final ServiceConnection serviceConnection = new ServiceConnection() {
         @Override public void onServiceConnected(ComponentName name, IBinder binder) {
             serviceMessenger = new Messenger(binder);
-            sendRuntimeCommand(1);
+            if (token != null && token.length() >= 24) sendRuntimeCommand(MSG_GET_STATUS);
+            else setStatus("قناة خدمة ATAN المحمية جاهزة لإعداد حساب المالك الأول.");
         }
         @Override public void onServiceDisconnected(ComponentName name) { serviceMessenger = null; }
     };
@@ -114,6 +153,7 @@ public final class KingControlActivity extends Activity {
         startPrimaryAtanService();
         new Handler(Looper.getMainLooper()).postDelayed(() -> {
             startEmbeddedServer();
+            connectManagementService();
             awaitSystemApiReady();
         }, 1200);
     }
@@ -123,7 +163,7 @@ public final class KingControlActivity extends Activity {
             Exception last = null;
             for (int attempt = 0; attempt < 15; attempt++) {
                 try {
-                    request(DEFAULT_API, "GET", "/api/v1/setup-status", null, null);
+                    JSONObject setup = request(DEFAULT_API, "GET", "/api/v1/setup-status", null, null);
                     if (token == null) {
                         String sharedToken = loadPrimaryOwnerSession();
                         if (sharedToken != null) {
@@ -131,9 +171,11 @@ public final class KingControlActivity extends Activity {
                             token = sharedToken;
                         }
                     }
+                    final boolean ownerExists = setup.optBoolean("owner_exists", false);
                     runOnUiThread(() -> {
                         if (isFinishing()) return;
                         if (token != null) restoreSession();
+                        else if (!ownerExists) buildOwnerBootstrapScreen();
                         else refreshPublicStatus();
                     });
                     return;
@@ -234,6 +276,80 @@ public final class KingControlActivity extends Activity {
             android.util.Log.i("ATAN_KING", "Primary owner session not available", error);
         }
         return null;
+    }
+
+    /** First-owner creation stays inside King Control. The API bootstrap key never leaves ATAN Service. */
+    private void buildOwnerBootstrapScreen() {
+        stopServerMetricsPolling();
+        root.removeAllViews();
+        root.setPadding(dp(22), dp(30), dp(22), dp(30));
+        root.setBackgroundColor(Color.rgb(22, 14, 38));
+        root.setLayoutDirection(View.LAYOUT_DIRECTION_RTL);
+        TextView brand = text("ATAN KING CONTROL 🤴", 23, Color.rgb(177, 135, 255), true);
+        brand.setGravity(Gravity.CENTER);
+        root.addView(brand, params(-1, -2, 0, 0, 0, 18));
+        root.addView(text("إعداد حساب المالك الأول", 22, Color.WHITE, true),
+                params(-1, -2, 0, 0, 0, 8));
+        root.addView(text("لا يوجد مالك في قاعدة بيانات ATAN بعد. أنشئ حساب المالك هنا مرة واحدة. مفتاح تهيئة الخادم يبقى داخل ATAN Service ولا يُرسل إلى الشبكة.",
+                14, Color.LTGRAY, false), params(-1, -2, 0, 0, 0, 16));
+
+        bootstrapUsernameInput = field("اسم حساب المالك (حتى 32 محرفاً)", "");
+        bootstrapDisplayInput = field("اسم العرض (اختياري)", "");
+        bootstrapPasswordInput = field("كلمة مرور قوية — 12 محرفاً على الأقل", "");
+        bootstrapPasswordInput.setInputType(129);
+
+        Button create = button("إنشاء حساب المالك الأول");
+        create.setOnClickListener(v -> bootstrapFirstOwner());
+        root.addView(create, params(-1, dp(54), 0, 18, 0, 10));
+
+        Button retryConnection = button("إعادة الاتصال بخدمة ATAN");
+        retryConnection.setOnClickListener(v -> connectManagementService());
+        root.addView(retryConnection, params(-1, dp(50), 0, 0, 0, 8));
+
+        details = text("سيتم إنشاء حساب واحد فقط بدور owner، ثم يتحقق King Control من الجلسة عبر HTTPS ويحفظها محلياً بشكل مشفر.",
+                13, Color.LTGRAY, false);
+        root.addView(details, params(-1, -2, 0, 10, 0, 0));
+        status = details;
+    }
+
+    private void bootstrapFirstOwner() {
+        if (ownerBootstrapPending) {
+            setStatus("طلب إعداد المالك قيد التنفيذ بالفعل.");
+            return;
+        }
+        String username = bootstrapUsernameInput == null ? "" :
+                bootstrapUsernameInput.getText().toString().trim();
+        String displayName = bootstrapDisplayInput == null ? "" :
+                bootstrapDisplayInput.getText().toString().trim();
+        String password = bootstrapPasswordInput == null ? "" :
+                bootstrapPasswordInput.getText().toString();
+        if (username.isEmpty() || username.length() > 32
+                || password.length() < 12 || password.length() > 256
+                || displayName.length() > 80) {
+            setStatus("اسم الحساب مطلوب (حتى 32 محرفاً)، وكلمة المرور بين 12 و256 محرفاً.");
+            return;
+        }
+        if (serviceMessenger == null) {
+            connectManagementService();
+            setStatus("قناة خدمة ATAN غير جاهزة بعد. أعد المحاولة بعد ظهور اتصال الخدمة.");
+            return;
+        }
+        try {
+            Message message = Message.obtain(null, MSG_BOOTSTRAP_OWNER);
+            Bundle data = new Bundle();
+            data.putString("username", username);
+            data.putString("display_name", displayName);
+            data.putString("password", password);
+            message.setData(data);
+            message.replyTo = replyMessenger;
+            ownerBootstrapPending = true;
+            serviceMessenger.send(message);
+            bootstrapPasswordInput.setText("");
+            setStatus("جارٍ إنشاء حساب المالك عبر قناة Binder المحمية والتحقق منه لدى الخادم...");
+        } catch (Exception error) {
+            ownerBootstrapPending = false;
+            setStatus("تعذر إرسال طلب إعداد المالك: " + safeMessage(error));
+        }
     }
 
     private void refreshPublicStatus() {
@@ -1364,6 +1480,7 @@ public final class KingControlActivity extends Activity {
 
     private void connectManagementService() {
         try {
+            if (bound && serviceMessenger != null) return;
             // Prefer the production ATAN OS package when both release and test builds are installed.
             String targetPackage = getPackageManager().getLaunchIntentForPackage("org.atanos.system") != null
                     ? "org.atanos.system" : "org.atanos.system.test";
