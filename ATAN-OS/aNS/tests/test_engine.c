@@ -357,6 +357,70 @@ static void test_register_offset_memory_and_tbz(void)
     ans_machine_destroy(&machine);
 }
 
+struct test_mmio_device {
+    uint32_t registers[1024];
+    unsigned reads;
+    unsigned writes;
+};
+
+static enum ans_status test_mmio_read(void *context, uint64_t offset,
+                                      size_t width, uint64_t *value)
+{
+    struct test_mmio_device *device = (struct test_mmio_device *)context;
+    if (device == NULL || value == NULL || width != 4u
+            || (offset & 3u) != 0u || offset >= sizeof(device->registers))
+        return ANS_ERR_RANGE;
+    *value = device->registers[offset / 4u];
+    ++device->reads;
+    return ANS_OK;
+}
+
+static enum ans_status test_mmio_write(void *context, uint64_t offset,
+                                       size_t width, uint64_t value)
+{
+    struct test_mmio_device *device = (struct test_mmio_device *)context;
+    if (device == NULL || width != 4u || (offset & 3u) != 0u
+            || offset >= sizeof(device->registers))
+        return ANS_ERR_RANGE;
+    device->registers[offset / 4u] = (uint32_t)value;
+    ++device->writes;
+    return ANS_OK;
+}
+
+static void test_address_mapped_mmio_from_cpu(void)
+{
+    struct ans_machine machine = {0};
+    struct test_mmio_device device = {0};
+    const uint64_t guest_base = UINT64_C(0x40000000);
+    const uint64_t mmio_base = UINT64_C(0x09000000);
+    const uint64_t code_address = guest_base + 0x500u;
+    const uint32_t code[] = {
+        0xd2824680u, /* movz x0, #0x1234 */
+        0xb9000020u, /* str w0, [x1] */
+        0xb9400022u, /* ldr w2, [x1] */
+        0xd503205fu  /* wfe */
+    };
+    uint64_t executed = 0u;
+
+    assert(ans_machine_init_at(&machine, guest_base, 4096u) == ANS_OK);
+    assert(ans_machine_map_mmio(&machine, mmio_base, 0x1000u,
+                                test_mmio_read, test_mmio_write, &device) == ANS_OK);
+    assert(ans_machine_map_mmio(&machine, mmio_base + 0x800u, 0x100u,
+                                test_mmio_read, test_mmio_write, &device) == ANS_ERR_RANGE);
+    assert(ans_machine_map_mmio(&machine, guest_base + 0x100u, 0x100u,
+                                test_mmio_read, test_mmio_write, &device) == ANS_ERR_RANGE);
+    write_code(&machine, code_address, code, sizeof(code) / sizeof(code[0]));
+    machine.cpu.x[1] = mmio_base + 0x20u;
+    assert(ans_machine_set_entry(&machine, code_address) == ANS_OK);
+    assert(ans_machine_start(&machine) == ANS_OK);
+    assert(ans_cpu_run(&machine, 8u, &executed) == ANS_CPU_YIELDED);
+    assert(device.writes == 1u && device.reads == 1u);
+    assert(device.registers[8] == 0x1234u);
+    assert(machine.cpu.x[2] == 0x1234u);
+    assert(executed == 4u);
+    ans_machine_destroy(&machine);
+}
+
 static void test_unsupported_instruction_is_reported(void)
 {
     struct ans_machine machine = {0};
@@ -387,6 +451,7 @@ int main(void)
     test_conditional_select_and_compare();
     test_logical_bitfield_shift_and_multiply();
     test_register_offset_memory_and_tbz();
+    test_address_mapped_mmio_from_cpu();
     test_unsupported_instruction_is_reported();
     puts("PASS: aNS lifecycle, guest memory, AArch64 decode, execution and fault reporting.");
     return 0;
