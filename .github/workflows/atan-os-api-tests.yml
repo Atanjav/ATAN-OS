@@ -19,12 +19,16 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Verify server source and tests mirrors
+        run: |
+          cmp --silent ATAN-OS-APP/ATAN-SERVER/atan_server.py ATAN-OS/server/atan_server.py
+          cmp --silent ATAN-OS-APP/ATAN-SERVER/tests/test_server.py ATAN-OS/server/tests/test_server.py
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Test ATAN server
-        working-directory: ATAN-OS/server
-        run: python -m unittest discover -s tests -v
-      - name: Test ATAN server in app source
+      - name: Test canonical ATAN Server
         working-directory: ATAN-OS-APP/ATAN-SERVER
+        run: python -m unittest discover -s tests -v
+      - name: Test compatibility server copy
+        working-directory: ATAN-OS/server
         run: python -m unittest discover -s tests -v
