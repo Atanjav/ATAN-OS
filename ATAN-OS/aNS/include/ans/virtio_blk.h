@@ -19,6 +19,7 @@ struct ans_block_backend {
 
 /* One synchronous VirtIO-MMIO v2 block device, single queue, polled completions. */
 struct ans_virtio_blk {
+    struct ans_machine *machine;
     struct ans_block_backend backend;
     uint64_t queue_desc;
     uint64_t queue_avail;
@@ -33,6 +34,7 @@ struct ans_virtio_blk {
     uint32_t status;
     uint32_t interrupt_status;
     uint16_t last_available_index;
+    uint16_t last_used_index;
     bool attached;
 };
 
