@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#101827">
+  <title>ATAN OS — مركز التحكم</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <main class="shell">
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">A</div>
+        <div><strong>ATAN OS</strong><span>مركز التحكم</span></div>
+      </div>
+      <span class="version">واجهة أولية · ARM64</span>
+    </header>
+
+    <section class="welcome">
+      <p class="eyebrow">إعداد المالك الأول</p>
+      <h1>أهلاً، <span>أتان</span></h1>
+      <p>اسم المالك الأول المحدد لنظام ATAN OS. لم يُنشأ الحساب الدائم بعد؛ يلزم إكمال خدمة الهوية والتخزين الآمن أولاً.</p>
+      <div class="owner-line"><span class="owner-dot"></span> اسم المالك المحجوز · أتان · بانتظار التهيئة</div>
+    </section>
+
+    <section class="notice" role="status">
+      <strong>حساب المالك غير مُنشأ بعد</strong>
+      <p>تم إعداد منطق أولي واختباره، لكن لا توجد حتى الآن خدمة هوية أو مخزن اعتماد دائم داخل ATAN OS. هذه الواجهة لا تمنح صلاحية مالك فعلية.</p>
+    </section>
+
+    <nav class="tabs" aria-label="أقسام مركز التحكم">
+      <button class="tab active" data-view="overview">الرئيسية</button>
+      <button class="tab" data-view="system">النظام</button>
+      <button class="tab" data-view="devices">الأجهزة</button>
+      <button class="tab" data-view="network">الشبكة</button>
+      <button class="tab" data-view="security">الأمان</button>
+      <button class="tab" data-view="updates">التحديثات</button>
+    </nav>
+
+    <section id="view" class="view" aria-live="polite">
+      <div class="section-heading"><div><p class="eyebrow">لوحة المالك</p><h2>نظرة عامة</h2></div><span class="status-chip">واجهة محلية</span></div>
+      <div class="cards">
+        <article class="metric"><span>النواة</span><strong>ARM64</strong><small>مرحلة تأسيسية</small></article>
+        <article class="metric"><span>حالة الإقلاع</span><strong>قيد الاختبار</strong><small>لم يُثبت إقلاع QEMU بعد</small></article>
+        <article class="metric"><span>الشبكة</span><strong>غير موصولة</strong><small>مكدس الشبكة لم يُنفذ</small></article>
+        <article class="metric"><span>حماية المالك</span><strong>قيد التطوير</strong><small>خدمة الصلاحيات لم تُنفذ</small></article>
+      </div>
+      <article class="panel">
+        <h3>مركز المالك</h3>
+        <p>سيكون هذا المكان لمتابعة الخدمات وسجلات النظام وإدارة إعداداته بعد ربط الواجهة بخدمات ATAN OS.</p>
+        <ul class="check-list">
+          <li class="done">تم إنشاء مواصفة مركز التحكم</li>
+          <li class="done">تم إنشاء الواجهة العربية الأولية</li>
+          <li>تنفيذ حساب المالك والتحقق من الهوية</li>
+          <li>ربط لوحة التحكم بخدمات النواة</li>
+        </ul>
+      </article>
+    </section>
+
+    <footer><span>ATAN OS</span><span>لوحة خاصة بالمالك · أتان</span></footer>
+  </main>
+  <script src="app.js"></script>
+</body>
+</html>

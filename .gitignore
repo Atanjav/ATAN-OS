@@ -5,10 +5,6 @@ local.properties
 *.iml
 *.apk
 *.aab
-*.ap_
-*.dex
-*.class
-*.zip
 *.jks
 *.keystore
 *.p12

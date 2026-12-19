@@ -1,0 +1,75 @@
+name: Verify ATAN OS Release Signing Key
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify-signing-key:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Verify GitHub signing secrets against the original ATAN OS certificate
+        env:
+          ATAN_KEYSTORE_BASE64: ${{ secrets.ATAN_KEYSTORE_BASE64 }}
+          ATAN_KEYSTORE_PASSWORD: ${{ secrets.ATAN_KEYSTORE_PASSWORD }}
+          ATAN_KEY_ALIAS: ${{ secrets.ATAN_KEY_ALIAS }}
+        run: |
+          set -euo pipefail
+
+          for name in ATAN_KEYSTORE_BASE64 ATAN_KEYSTORE_PASSWORD ATAN_KEY_ALIAS; do
+            if [ -z "${!name:-}" ]; then
+              echo "FAIL: required GitHub Actions secret is missing: $name"
+              exit 1
+            fi
+          done
+
+          KEYSTORE_PATH="$RUNNER_TEMP/atan-os-release-check.p12"
+          CSR_PATH="$RUNNER_TEMP/atan-os-signing-check.csr"
+          trap 'rm -f "$KEYSTORE_PATH" "$CSR_PATH"' EXIT
+
+          printf '%s' "$ATAN_KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE_PATH"
+          chmod 600 "$KEYSTORE_PATH"
+          test -s "$KEYSTORE_PATH"
+          echo "PASS: GitHub keystore secret decoded to a non-empty PKCS12 file."
+
+          KEYTOOL_INFO=$(keytool -list -v \
+            -keystore "$KEYSTORE_PATH" \
+            -storetype PKCS12 \
+            -alias "$ATAN_KEY_ALIAS" \
+            -storepass:env ATAN_KEYSTORE_PASSWORD 2>&1)
+
+          ACTUAL_CERT_SHA256=$(printf '%s\n' "$KEYTOOL_INFO" | awk '/SHA256:/ {print $2; exit}' | tr -d ':' | tr '[:upper:]' '[:lower:]')
+          EXPECTED_CERT_SHA256="59dd866b1861e1ff21a0c12a914b2bc7a4839547d4457dc9f24edc42793e5fe1"
+
+          if [ -z "$ACTUAL_CERT_SHA256" ]; then
+            echo "FAIL: could not read the certificate SHA-256 fingerprint."
+            exit 1
+          fi
+
+          if [ "$ACTUAL_CERT_SHA256" != "$EXPECTED_CERT_SHA256" ]; then
+            echo "FAIL: GitHub keystore certificate does not match the original ATAN OS certificate."
+            echo "Expected certificate fingerprint: $EXPECTED_CERT_SHA256"
+            echo "Actual certificate fingerprint:   $ACTUAL_CERT_SHA256"
+            exit 1
+          fi
+          echo "PASS: GitHub keystore certificate matches the original ATAN OS SHA-256 fingerprint."
+
+          keytool -certreq \
+            -keystore "$KEYSTORE_PATH" \
+            -storetype PKCS12 \
+            -alias "$ATAN_KEY_ALIAS" \
+            -storepass:env ATAN_KEYSTORE_PASSWORD \
+            -keypass:env ATAN_KEYSTORE_PASSWORD \
+            -file "$CSR_PATH" \
+            >/dev/null
+          test -s "$CSR_PATH"
+          echo "PASS: private key can be unlocked with ATAN_KEYSTORE_PASSWORD and a CSR was generated."
+          echo "RESULT: all ATAN OS GitHub signing-key checks passed. No APK was built."

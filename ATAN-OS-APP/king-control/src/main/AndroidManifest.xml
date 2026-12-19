@@ -1,0 +1,57 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <permission android:name="org.atanos.controlcenter.permission.READ_TLS_IDENTITY" android:protectionLevel="signature" />
+    <permission android:name="org.atanos.controlcenter.permission.MANAGE_SERVER" android:protectionLevel="signature" />
+    <queries>
+        <package android:name="org.atanos.system.test" />
+        <package android:name="org.atanos.system" />
+    </queries>
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+    <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <uses-permission android:name="org.atanos.system.permission.MANAGE_ATAN" />
+    <uses-permission android:name="org.atanos.system.permission.READ_OWNER_SESSION" />
+    <application
+        android:allowBackup="false"
+        android:label="ATAN King Control Center"
+        android:usesCleartextTraffic="false"
+        android:theme="@android:style/Theme.Material.NoActionBar">
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.ota.files"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/king_ota_paths" />
+        </provider>
+        <provider
+            android:name=".TlsIdentityProvider"
+            android:authorities="org.atanos.controlcenter.tls"
+            android:exported="true"
+            android:readPermission="org.atanos.controlcenter.permission.READ_TLS_IDENTITY" />
+        <service
+            android:name=".EmbeddedServerService"
+            android:exported="true"
+            android:permission="org.atanos.controlcenter.permission.MANAGE_SERVER"
+            android:stopWithTask="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="تشغيل خادم ATAN الداخلي الذي يديره مالك الجهاز لاستقبال اتصالات الشبكة المحلية" />
+        </service>
+        <activity
+            android:name=".KingControlActivity"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>

@@ -1,0 +1,106 @@
+name: ATAN OS ARM64 Build and QEMU Boot Test
+on:
+  push:
+    paths:
+      - "ATAN-OS/Makefile"
+      - "ATAN-OS/kernel/**"
+      - "ATAN-OS/services/**"
+      - "ATAN-OS/tests/**"
+      - "ATAN-OS/tools/**"
+      - ".github/workflows/atan-os-arm64.yml"
+  pull_request:
+    paths:
+      - "ATAN-OS/**"
+      - ".github/workflows/atan-os-arm64.yml"
+  workflow_dispatch:
+
+jobs:
+  build-and-boot:
+    runs-on: ubuntu-latest
+    steps:
+      - name: جلب المصدر
+        uses: actions/checkout@v4
+      - name: تثبيت مكتبة OpenSSL للاختبارات
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libssl-dev
+      - name: اختبار سياسة صلاحيات المالك
+        working-directory: ATAN-OS/services/owner-policy
+        run: make clean test
+      - name: اختبار سياسة قبول تحديثات OTA
+        working-directory: ATAN-OS/services/update-policy
+        run: make clean test
+      - name: اختبار إنشاء وتوقيع بيانات OTA
+        working-directory: ATAN-OS/services/update-policy
+        run: python3 -m unittest discover -s tests -p 'test_*.py' -v
+      - name: تثبيت أدوات ARM64 و QEMU
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu qemu-system-arm
+      - name: اختبار وحدة التخزين ونظام الملفات
+        working-directory: ATAN-OS
+        run: make test-storage
+      - name: بناء النواة
+        working-directory: ATAN-OS
+        run: |
+          make clean
+          make CROSS=aarch64-linux-gnu-
+          file build/atan-kernel.elf
+          aarch64-linux-gnu-readelf -h build/atan-kernel.elf
+      - name: اختبار إقلاع ARM64 والقرص الدائم داخل QEMU
+        working-directory: ATAN-OS
+        shell: bash
+        run: |
+          set -euo pipefail
+          DISK="$RUNNER_TEMP/atan-arm64-persistent.img"
+          LOG="build/qemu-boot.log"
+          truncate -s 16M "$DISK"
+          # Match Android's first-run disk initialization marker without extending the image.
+          printf 'ATAN-DISK-NEW-v1' | dd of="$DISK" bs=1 seek=$((16 * 1024 * 1024 - 512)) conv=notrunc status=none
+          test "$(stat -c %s "$DISK")" -eq $((16 * 1024 * 1024))
+          for boot in 1 2; do
+            set +e
+            timeout 8s qemu-system-aarch64 \
+              -global virtio-mmio.force-legacy=false \
+              -machine virt -cpu cortex-a57 -m 256M -smp 1 \
+              -nographic -monitor none -serial stdio -no-reboot \
+              -drive "file=$DISK,if=none,format=raw,id=atan-data" \
+              -device virtio-blk-device,drive=atan-data \
+              -kernel build/atan-kernel.elf > "$LOG" 2>&1
+            qemu_status=$?
+            set -e
+            cat "$LOG"
+            if grep -Eq 'خطأ:|تم التقاط استثناء في EL1' "$LOG"; then
+              echo "فشل: أبلغت النواة عن خطأ أو استثناء."
+              exit 1
+            fi
+            for marker in \
+              "ATAN OS" \
+              "نجاح: وصل المعالج إلى atan_kernel_main." \
+              "نجاح: اختبارات مدير الذاكرة المبكر اكتملت." \
+              "PASS: allocator rejects zero-size and invalid alignment." \
+              "PASS: allocator honors 4 KiB and 8 KiB alignment." \
+              "PASS: cooperative scheduler alternates two tasks and restores contexts." \
+              "PASS: scheduler completes both tasks and rejects a null entry." \
+              "PASS: RAM block device and ATANFS read/write/remount."; do
+              grep -Fq "$marker" "$LOG" || { echo "فشل: علامة اختبار مفقودة: $marker"; exit 1; }
+            done
+            if [ "$boot" -eq 1 ]; then
+              grep -Fq "PASS: virtio disk formatted and persistent marker flushed." "$LOG"
+            else
+              grep -Fq "PASS: virtio disk remounted and persistent marker verified." "$LOG"
+            fi
+            if [ "$qemu_status" -ne 124 ] && [ "$qemu_status" -ne 0 ]; then
+              echo "QEMU exited with unexpected status: $qemu_status"
+              exit "$qemu_status"
+            fi
+          done
+          echo "نجاح: بقيت بيانات ATANFS على القرص نفسه بعد إقلاعين."
+      - name: حفظ ملفات الاختبار
+        uses: actions/upload-artifact@v4
+        with:
+          name: atan-os-arm64-boot-test
+          path: |
+            ATAN-OS/build/atan-kernel.elf
+            ATAN-OS/build/qemu-boot.log
+          if-no-files-found: error

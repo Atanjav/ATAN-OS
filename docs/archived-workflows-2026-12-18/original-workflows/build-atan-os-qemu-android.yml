@@ -1,0 +1,457 @@
+name: Build Unified ATAN OS Release Android Packages
+
+on:
+  push:
+    branches:
+      - feature/atan-os-android-app
+      - fix/owner-session-and-service-startup
+      - feature/atan-king-control-center
+      - feature/atan-king-two-screen-console
+      - feature/atan-digital-core
+    paths:
+      - "ATAN-OS/Makefile"
+      - "ATAN-OS/kernel/**"
+      - "ATAN-OS/aNS/**"
+      - "ATAN-OS/services/**"
+      - "ATAN-OS/server/**"
+      - "ATAN-OS-APP/ATAN-SERVER/**"
+      - "ATAN-OS/tests/**"
+      - "ATAN-OS/tools/**"
+      - "ATAN-OS-APP/app/src/**"
+      - "ATAN-OS-APP/app/build.gradle.kts"
+      - "ATAN-OS-APP/king-control/src/**"
+      - "ATAN-OS-APP/king-control/build.gradle.kts"
+      - "ATAN-OS-APP/build.gradle.kts"
+      - "ATAN-OS-APP/settings.gradle.kts"
+      - "ATAN-OS-APP/gradle.properties"
+      - ".github/workflows/build-atan-os-qemu-android.yml"
+  workflow_dispatch:
+    inputs:
+      publish_release:
+        description: "Publish the successful build as a stable GitHub Release"
+        required: false
+        default: false
+        type: boolean
+      release_tag:
+        description: "Unique release tag, for example atan-os-v0.8.3"
+        required: false
+        type: string
+
+concurrency:
+  group: atan-android-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout ATAN OS
+        uses: actions/checkout@v4
+
+      - name: Install host build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu qemu-system-arm pkg-config curl python3 python3-venv python3-dev make patch xz-utils bzip2 git
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Android SDK and NDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
+
+      - name: Install Android NDK and platform
+        run: |
+          yes | sdkmanager --licenses
+          sdkmanager "ndk;28.2.13676358" "platforms;android-35" "build-tools;35.0.0"
+
+      - name: Validate ATAN OS source layout
+        run: |
+          set -euo pipefail
+          test -f ATAN-OS/Makefile
+          test -f ATAN-OS-APP/settings.gradle.kts
+          test -f ATAN-OS-APP/app/build.gradle.kts
+          test -f ATAN-OS-APP/king-control/build.gradle.kts
+          test -f ATAN-OS-APP/app/src/main/AndroidManifest.xml
+          test -f ATAN-OS-APP/king-control/src/main/AndroidManifest.xml
+          cmp ATAN-OS/server/atan_server.py ATAN-OS-APP/ATAN-SERVER/atan_server.py
+          cmp ATAN-OS/server/tests/test_server.py ATAN-OS-APP/ATAN-SERVER/tests/test_server.py
+          grep -Fq 'def reserve_login_attempt(key: str)' ATAN-OS-APP/ATAN-SERVER/atan_server.py
+          grep -Fq 'BEGIN IMMEDIATE' ATAN-OS-APP/ATAN-SERVER/atan_server.py
+          echo "ATAN OS source layout and mirrored server sources are valid."
+
+      - name: Validate independent ATAN OS profile flow
+        run: |
+          set -euo pipefail
+          MAIN="ATAN-OS-APP/app/src/main/java/org/atanos/mobile/MainActivity.java"
+          grep -Fq 'getSharedPreferences("atan_user_profile", MODE_PRIVATE)' "$MAIN"
+          grep -Fq 'getSharedPreferences("atan_owner_account", MODE_PRIVATE)' "$MAIN"
+          grep -Fq 'if (profilePrefs.getBoolean("profile_created", false)) showHome();' "$MAIN"
+          grep -Fq 'هذا حساب مالك. لا يمكن فتح جلسة الإدارة من ATAN SO' "$MAIN"
+          if grep -Fq 'launchKingControl' "$MAIN" || grep -Fq 'فتح مركز تحكم الملك' "$MAIN"; then
+            echo "ATAN SO must not navigate to the separate King Control app."
+            exit 1
+          fi
+          grep -Fq 'private void showCreateProfile()' "$MAIN"
+          grep -Fq 'private void showProfileEditor(boolean editing)' "$MAIN"
+          echo "PASS: local user profile and owner authentication use separate stores."
+
+      - name: Validate separate full-screen King and Server workspaces
+        run: |
+          set -euo pipefail
+          KING="ATAN-OS-APP/king-control/src/main/java/org/atanos/controlcenter/KingControlActivity.java"
+          grep -Fq 'private void showWorkspaceChooser()' "$KING"
+          grep -Fq 'private void showKingControlScreen()' "$KING"
+          grep -Fq 'private void showServerScreen()' "$KING"
+          grep -Fq 'فتح شاشة تحكم الملك' "$KING"
+          grep -Fq '04 — ATAN Server' "$KING"
+          grep -Fq 'فتح القسم رقم 4' "$KING"
+          grep -Fq 'loadServerAdminData()' "$KING"
+          grep -Fq 'confirmServerMode("maintenance")' "$KING"
+          grep -Fq 'showCreateUserDialog(base)' "$KING"
+          grep -Fq 'confirmDeleteAccount(base, username)' "$KING"
+          grep -Fq 'showSendMessageDialog(base)' "$KING"
+          grep -Fq '/api/v1/admin/config' "$KING"
+          grep -Fq '↩ رجوع' "$KING"
+          grep -Fq 'API_SECRET_KEY_ALIAS' ATAN-OS-APP/app/src/main/java/org/atanos/mobile/AtanService.java
+          grep -Fq 'TrafficStats.getUidRxBytes(Process.myUid())' "$KING"
+          grep -Fq 'TrafficStats.getUidTxBytes(Process.myUid())' "$KING"
+          grep -Fq 'health.optInt("active_clients", 0)' "$KING"
+          grep -Fq 'private void updateHostSystemCounters()' "$KING"
+          grep -Fq 'memory.totalMem' "$KING"
+          grep -Fq 'storage.getAvailableBytes()' "$KING"
+          if grep -Fq 'split.addView(serverColumn' "$KING"; then
+            echo "Obsolete mixed split-pane layout detected."
+            exit 1
+          fi
+          echo "PASS: King Control and ATAN Server are separate full-screen workspaces."
+
+      - name: Test ATAN Server and owner permissions
+        run: |
+          set -euo pipefail
+          PYTHONPATH=ATAN-OS/server python3 -m unittest discover -s ATAN-OS/server/tests -v
+          make -C ATAN-OS/services/owner-policy clean test
+
+      - name: Test ATAN block storage and filesystem
+        run: |
+          set -euo pipefail
+          make -C ATAN-OS test-storage
+
+      - name: Test aNS native engine core
+        run: |
+          set -euo pipefail
+          make -C ATAN-OS test-ans
+
+      - name: Build ATAN OS ARM64 kernel
+        run: |
+          make -C ATAN-OS clean all
+          mkdir -p ATAN-OS-APP/app/src/main/assets/kernel
+          install -m 0644 ATAN-OS/build/atan-kernel.elf ATAN-OS-APP/app/src/main/assets/kernel/atan-kernel.elf
+
+      - name: Boot-test ATAN OS kernel and persistent VirtIO disk in host QEMU
+        run: |
+          set -euo pipefail
+          command -v qemu-system-aarch64
+          KERNEL="ATAN-OS/build/atan-kernel.elf"
+          DISK="$RUNNER_TEMP/atan-persistent.img"
+          LOG="$RUNNER_TEMP/atan-kernel-qemu-boot.log"
+          test -s "$KERNEL"
+          truncate -s 16M "$DISK"
+          # The kernel formats only a blank disk carrying this explicit initialization token.
+          # Place the token at the start of the final 512-byte sector without changing disk size.
+          printf 'ATAN-DISK-NEW-v1' | dd of="$DISK" bs=1 seek=$((16 * 1024 * 1024 - 512)) conv=notrunc status=none
+          test "$(stat -c '%s' "$DISK")" -eq $((16 * 1024 * 1024))
+          test "$(dd if="$DISK" bs=1 skip=$((16 * 1024 * 1024 - 512)) count=16 status=none)" = "ATAN-DISK-NEW-v1"
+          for boot in 1 2; do
+            set +e
+            timeout --signal=TERM --kill-after=2s 8s qemu-system-aarch64 \
+              -global virtio-mmio.force-legacy=false \
+              -machine virt \
+              -cpu cortex-a57 \
+              -m 256M \
+              -smp 1 \
+              -nographic \
+              -serial stdio \
+              -monitor none \
+              -no-reboot \
+              -drive "file=$DISK,if=none,format=raw,id=atan-data" \
+              -device virtio-blk-device,drive=atan-data \
+              -kernel "$KERNEL" > "$LOG" 2>&1
+            qemu_status=$?
+            set -e
+            cat "$LOG"
+            if grep -Eq 'خطأ:|تم التقاط استثناء في EL1' "$LOG"; then
+              echo "Kernel boot reported an error or exception."
+              exit 1
+            fi
+            for marker in \
+              "ATAN OS - بدء النواة ARM64" \
+              "نجاح: وصل المعالج إلى atan_kernel_main." \
+              "نجاح: تثبيت جدول استثناءات EL1." \
+              "PASS: allocator rejects zero-size and invalid alignment." \
+              "PASS: allocator honors 4 KiB and 8 KiB alignment." \
+              "PASS: allocator enforces the heap upper boundary." \
+              "نجاح: اختبارات مدير الذاكرة المبكر اكتملت." \
+              "PASS: cooperative scheduler alternates two tasks and restores contexts." \
+              "PASS: scheduler completes both tasks and rejects a null entry." \
+              "نجاح: اختبار جدولة المهام التعاونية اكتمل." \
+              "PASS: RAM block device and ATANFS read/write/remount."; do
+              if ! grep -Fq "$marker" "$LOG"; then
+                echo "Missing kernel boot marker: $marker"
+                exit 1
+              fi
+            done
+            if [ "$boot" -eq 1 ]; then
+              grep -Fq "PASS: virtio disk formatted and persistent marker flushed." "$LOG"
+            else
+              grep -Fq "PASS: virtio disk remounted and persistent marker verified." "$LOG"
+            fi
+            if [ "$qemu_status" -ne 124 ] && [ "$qemu_status" -ne 0 ]; then
+              echo "QEMU exited unexpectedly with status $qemu_status."
+              exit "$qemu_status"
+            fi
+          done
+          echo "PASS: same raw VirtIO disk retained ATANFS data across two QEMU boots."
+
+      - name: Fetch pinned Android QEMU build recipe
+        run: |
+          for attempt in 1 2 3 4 5; do
+            if git clone --filter=blob:none https://github.com/MrmaderatorYT/Maple.git "$RUNNER_TEMP/Maple"; then
+              break
+            fi
+            rm -rf "$RUNNER_TEMP/Maple"
+            if [ "$attempt" -eq 5 ]; then
+              echo "Unable to fetch the pinned QEMU build recipe after five attempts."
+              exit 1
+            fi
+            sleep "$((attempt * 15))"
+          done
+          git -C "$RUNNER_TEMP/Maple" checkout --detach 89648402c71e079f553e13f12658a0e3bc0c0dd1
+
+      - name: Build QEMU for Android arm64-v8a
+        run: |
+          set -euo pipefail
+          # Preseed Pixman from the X.Org release mirror. The pinned upstream
+          # recipe uses cairographics.org, which timed out repeatedly in CI.
+          QEMU_DL="$RUNNER_TEMP/Maple/native/qemu/build/dl"
+          PIXMAN_FILE="$QEMU_DL/pixman-0.46.4.tar.xz"
+          PIXMAN_SHA="a098c33924754ad43f981b740f6d576c70f9ed1006e12221b1845431ebce1239"
+          mkdir -p "$QEMU_DL"
+          if [ ! -s "$PIXMAN_FILE" ] || [ "$(sha256sum "$PIXMAN_FILE" | awk '{print $1}')" != "$PIXMAN_SHA" ]; then
+            rm -f "$PIXMAN_FILE" "$PIXMAN_FILE.part"
+            downloaded=0
+            for url in \
+              "https://www.x.org/releases/individual/lib/pixman-0.46.4.tar.xz" \
+              "https://xorg.freedesktop.org/archive/individual/lib/pixman-0.46.4.tar.xz"; do
+              if curl -fL --connect-timeout 20 --max-time 120 --retry 3 --retry-all-errors "$url" -o "$PIXMAN_FILE.part"; then
+                actual="$(sha256sum "$PIXMAN_FILE.part" | awk '{print $1}')"
+                if [ "$actual" = "$PIXMAN_SHA" ]; then
+                  mv "$PIXMAN_FILE.part" "$PIXMAN_FILE"
+                  downloaded=1
+                  break
+                fi
+                echo "Pixman mirror checksum mismatch: $url"
+                rm -f "$PIXMAN_FILE.part"
+              fi
+            done
+            test "$downloaded" -eq 1
+          fi
+          echo "Verified Pixman source SHA256: $PIXMAN_SHA"
+          build_ok=0
+          for attempt in 1 2 3 4 5; do
+            if ANDROID_NDK_HOME="$ANDROID_HOME/ndk/28.2.13676358" ANDROID_API=29 bash "$RUNNER_TEMP/Maple/native/qemu/build.sh" --jobs 2 > "$RUNNER_TEMP/qemu-build.log" 2>&1; then
+              cat "$RUNNER_TEMP/qemu-build.log"
+              build_ok=1
+              break
+            else
+              result=$?
+            fi
+            cat "$RUNNER_TEMP/qemu-build.log"
+            if ! grep -Eq 'curl: \([0-9]+\)' "$RUNNER_TEMP/qemu-build.log"; then
+              exit "$result"
+            fi
+            echo "QEMU dependency download failed; retrying (attempt $attempt/5)."
+            sleep "$((attempt * 20))"
+          done
+          test "$build_ok" -eq 1
+          mkdir -p ATAN-OS-APP/app/src/main/jniLibs/arm64-v8a
+          install -m 0755 "$RUNNER_TEMP/Maple/app/src/main/jniLibs/arm64-v8a/libqemu-system-aarch64.so" ATAN-OS-APP/app/src/main/jniLibs/arm64-v8a/libqemu-system-aarch64.so
+          test -x ATAN-OS-APP/app/src/main/jniLibs/arm64-v8a/libqemu-system-aarch64.so
+          file ATAN-OS-APP/app/src/main/jniLibs/arm64-v8a/libqemu-system-aarch64.so
+          sha256sum ATAN-OS-APP/app/src/main/jniLibs/arm64-v8a/libqemu-system-aarch64.so
+
+      - name: Include QEMU GPL license text
+        run: |
+          mkdir -p ATAN-OS-APP/app/src/main/assets/licenses
+          tar -xOf "$RUNNER_TEMP/Maple/native/qemu/build/dl/qemu-11.1.3.tar.xz" qemu-11.1.3/COPYING > ATAN-OS-APP/app/src/main/assets/licenses/QEMU-COPYING
+
+      - name: Set up Python for Chaquopy
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.9"
+
+      - name: Prepare original ATAN OS release signing key
+        env:
+          ATAN_KEYSTORE_BASE64: ${{ secrets.ATAN_KEYSTORE_BASE64 }}
+          ATAN_KEYSTORE_PASSWORD: ${{ secrets.ATAN_KEYSTORE_PASSWORD }}
+          ATAN_KEY_ALIAS: ${{ secrets.ATAN_KEY_ALIAS }}
+        run: |
+          set -euo pipefail
+          for name in ATAN_KEYSTORE_BASE64 ATAN_KEYSTORE_PASSWORD ATAN_KEY_ALIAS; do
+            if [ -z "${!name:-}" ]; then
+              echo "Required GitHub Actions secret is missing: $name"
+              exit 1
+            fi
+          done
+          KEYSTORE_PATH="$RUNNER_TEMP/atan-os-release.p12"
+          printf '%s' "$ATAN_KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE_PATH"
+          chmod 600 "$KEYSTORE_PATH"
+          test -s "$KEYSTORE_PATH"
+          printf 'ATAN_KEYSTORE_PATH=%s\n' "$KEYSTORE_PATH" >> "$GITHUB_ENV"
+          keytool -list -keystore "$KEYSTORE_PATH" -storetype PKCS12 \
+            -alias "$ATAN_KEY_ALIAS" -storepass:env ATAN_KEYSTORE_PASSWORD
+          keytool -certreq \
+            -keystore "$KEYSTORE_PATH" \
+            -storetype PKCS12 \
+            -alias "$ATAN_KEY_ALIAS" \
+            -storepass:env ATAN_KEYSTORE_PASSWORD \
+            -keypass:env ATAN_KEYSTORE_PASSWORD \
+            -file "$RUNNER_TEMP/atan-signing-preflight.csr" \
+            >/dev/null
+          test -s "$RUNNER_TEMP/atan-signing-preflight.csr"
+          rm -f "$RUNNER_TEMP/atan-signing-preflight.csr"
+
+      - name: Build signed ATAN OS and King Control Center Release APKs
+        working-directory: ATAN-OS-APP
+        env:
+          ATAN_KEYSTORE_PATH: ${{ runner.temp }}/atan-os-release.p12
+          ATAN_KEYSTORE_PASSWORD: ${{ secrets.ATAN_KEYSTORE_PASSWORD }}
+          ATAN_KEY_ALIAS: ${{ secrets.ATAN_KEY_ALIAS }}
+          # PKCS12 private-key password must match the store password.
+          ATAN_KEY_PASSWORD: ${{ secrets.ATAN_KEYSTORE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          build_ok=0
+          for attempt in 1 2 3 4 5; do
+            if gradle --no-daemon assembleRelease > "$RUNNER_TEMP/gradle-build.log" 2>&1; then
+              cat "$RUNNER_TEMP/gradle-build.log"
+              build_ok=1
+              break
+            else
+              result=$?
+            fi
+            cat "$RUNNER_TEMP/gradle-build.log"
+            if ! grep -Eiq 'HTTP/1\.1 429|HTTP 429|status code 429|Too Many Requests' "$RUNNER_TEMP/gradle-build.log"; then
+              exit "$result"
+            fi
+            if [ "$attempt" -eq 5 ]; then
+              echo "Gradle dependency resolution remained rate-limited after five attempts."
+              exit "$result"
+            fi
+            echo "Maven repository returned HTTP 429; retrying Gradle (attempt $attempt/5)."
+            sleep "$((attempt * 30))"
+          done
+          test "$build_ok" -eq 1
+
+      - name: Verify original APK signatures and bundled runtime
+        run: |
+          set -euo pipefail
+          APK="ATAN-OS-APP/app/build/outputs/apk/release/app-release.apk"
+          KING_APK="ATAN-OS-APP/king-control/build/outputs/apk/release/king-control-release.apk"
+          APKSIGNER="$ANDROID_HOME/build-tools/35.0.0/apksigner"
+          AAPT="$ANDROID_HOME/build-tools/35.0.0/aapt"
+          EXPECTED_CERT_SHA256="59dd866b1861e1ff21a0c12a914b2bc7a4839547d4457dc9f24edc42793e5fe1"
+          test -s "$APK"
+          test -s "$KING_APK"
+          unzip -l "$APK" | grep -E 'lib/arm64-v8a/libqemu-system-aarch64.so|assets/kernel/atan-kernel.elf|assets/licenses/QEMU-COPYING'
+          "$AAPT" dump badging "$APK" | grep "package: name='org.atanos.system'"
+          "$AAPT" dump badging "$KING_APK" | grep "package: name='org.atanos.controlcenter'"
+          "$AAPT" dump badging "$APK" | grep "versionCode='15' versionName='0.8.6-profile-alpha'"
+          "$AAPT" dump badging "$KING_APK" | grep "versionCode='9' versionName='1.0.2-alpha09'"
+          "$APKSIGNER" verify --verbose "$APK"
+          "$APKSIGNER" verify --verbose "$KING_APK"
+          APP_CERT_SHA256=$("$APKSIGNER" verify --print-certs "$APK" | awk -F': ' '/Signer #1 certificate SHA-256 digest:/ {gsub(/:/, "", $2); print tolower($2); exit}')
+          KING_CERT_SHA256=$("$APKSIGNER" verify --print-certs "$KING_APK" | awk -F': ' '/Signer #1 certificate SHA-256 digest:/ {gsub(/:/, "", $2); print tolower($2); exit}')
+          test "$APP_CERT_SHA256" = "$EXPECTED_CERT_SHA256"
+          test "$KING_CERT_SHA256" = "$EXPECTED_CERT_SHA256"
+          test "$APP_CERT_SHA256" = "$KING_CERT_SHA256"
+          echo "Both APKs are signed with the original ATAN OS certificate."
+
+      - name: Package ATAN OS ARM64 kernel developer bundle
+        run: |
+          set -euo pipefail
+          BUNDLE="$RUNNER_TEMP/atan-os-arm64-developer-bundle"
+          mkdir -p "$BUNDLE"
+          install -m 0644 ATAN-OS/build/atan-kernel.elf "$BUNDLE/atan-kernel.elf"
+          install -m 0644 ATAN-OS/README.md "$BUNDLE/README-ATAN-OS.md"
+          install -m 0644 ATAN-OS/ARCHITECTURE-DECISION-AR.md "$BUNDLE/ARCHITECTURE-DECISION-AR.md"
+          install -m 0644 ATAN-OS/SYSTEM-FEATURE-CATALOG-AR.md "$BUNDLE/SYSTEM-FEATURE-CATALOG-AR.md"
+          cat > "$BUNDLE/BUILD-STATUS.txt" <<'EOF'
+          ATAN OS ARM64 kernel developer bundle
+          This archive contains the tested ARM64 kernel ELF and project documentation.
+          It is NOT a bootable phone image or installable OS distribution.
+          A complete root filesystem, boot image, device-specific drivers, and installer are not yet provided.
+          The kernel was boot-tested in host QEMU by this workflow; this does not certify physical-device boot.
+          EOF
+          tar -czf "$RUNNER_TEMP/atan-os-arm64-developer-bundle.tar.gz" -C "$RUNNER_TEMP" atan-os-arm64-developer-bundle
+          test -s "$RUNNER_TEMP/atan-os-arm64-developer-bundle.tar.gz"
+
+      - name: Upload signed ATAN OS and King Control Center Release APKs
+        if: github.ref != 'refs/heads/feature/atan-digital-core'
+        uses: actions/upload-artifact@v4
+        with:
+          name: atan-os-and-king-control-center-release-signed
+          path: |
+            ATAN-OS-APP/app/build/outputs/apk/release/app-release.apk
+            ATAN-OS-APP/king-control/build/outputs/apk/release/king-control-release.apk
+            ${{ runner.temp }}/atan-os-arm64-developer-bundle.tar.gz
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Publish verified ATAN OS packages to GitHub Releases
+        if: (github.event_name == 'workflow_dispatch' && inputs.publish_release == true) || (github.event_name == 'push' && github.ref == 'refs/heads/feature/atan-king-two-screen-console')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          if [ -z "${RELEASE_TAG:-}" ] && [ "$EVENT_NAME" = "push" ]; then
+            RELEASE_TAG="atan-os-v0.8.6-profile-alpha"
+          fi
+          if [ -z "${RELEASE_TAG:-}" ]; then
+            echo "A release_tag is required when publish_release is enabled."
+            exit 1
+          fi
+          if [[ ! "$RELEASE_TAG" =~ ^atan-os-v[0-9]+\.[0-9]+\.[0-9]+([.-][A-Za-z0-9.-]+)?$ ]]; then
+            echo "Release tag must be namespaced, for example atan-os-v0.8.3."
+            exit 1
+          fi
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            if [ "$EVENT_NAME" = "push" ]; then
+              echo "Release $RELEASE_TAG already exists; skipping duplicate automatic publication."
+              exit 0
+            fi
+            echo "Release tag already exists; refusing to overwrite it."
+            exit 1
+          fi
+          gh release create "$RELEASE_TAG" \
+            --target "$GITHUB_SHA" \
+            "ATAN-OS-APP/app/build/outputs/apk/release/app-release.apk" \
+            "ATAN-OS-APP/king-control/build/outputs/apk/release/king-control-release.apk" \
+            "$RUNNER_TEMP/atan-os-arm64-developer-bundle.tar.gz" \
+            --title "ATAN OS $RELEASE_TAG" \
+            --prerelease \
+            --notes "Verified ATAN OS Android alpha release. APKs are signed and verified by CI. The ARM64 developer bundle contains the tested kernel and documentation; it is not a bootable or installable OS distribution. Installations require explicit Android user approval."

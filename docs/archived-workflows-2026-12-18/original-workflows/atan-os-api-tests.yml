@@ -1,0 +1,38 @@
+name: ATAN OS API tests
+
+on:
+  push:
+    branches:
+      - feature/atan-os-android-app
+      - feature/atan-king-control-center
+      - feature/atan-server-control-plane
+      - feature/atan-king-two-screen-console
+      - feature/atan-digital-core
+    paths:
+      - "ATAN-OS/server/**"
+      - "ATAN-OS-APP/ATAN-SERVER/**"
+      - ".github/workflows/atan-os-api-tests.yml"
+  pull_request:
+    paths:
+      - "ATAN-OS/server/**"
+      - "ATAN-OS-APP/ATAN-SERVER/**"
+      - ".github/workflows/atan-os-api-tests.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Test existing ATAN server
+        working-directory: ATAN-OS/server
+        run: python -m unittest discover -s tests -v
+      - name: Test ATAN server at its new location
+        working-directory: ATAN-OS-APP/ATAN-SERVER
+        run: python -m unittest discover -s tests -v
