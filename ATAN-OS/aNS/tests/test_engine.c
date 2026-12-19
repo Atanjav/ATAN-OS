@@ -252,6 +252,111 @@ static void test_elf_loader_rejects_invalid_machine_and_ranges(void)
     ans_machine_destroy(&machine);
 }
 
+static void test_conditional_select_and_compare(void)
+{
+    struct ans_machine machine = {0};
+    const uint64_t guest_base = UINT64_C(0x40000000);
+    const uint64_t code_address = guest_base + 0x300u;
+    const uint32_t code[] = {
+        0xd2800040u, /* movz x0, #2 */
+        0xf100041fu, /* subs xzr, x0, #1: C=1, Z=0 */
+        0x1a822129u, /* csel w9, w9, w2, hs */
+        0x9a9f37f5u, /* cset x21, hs */
+        0x7a401844u, /* ccmp w2, #0, #4, ne */
+        0xd503205fu  /* wfe */
+    };
+    uint64_t executed = 0u;
+
+    assert(ans_machine_init_at(&machine, guest_base, 4096u) == ANS_OK);
+    write_code(&machine, code_address, code, sizeof(code) / sizeof(code[0]));
+    machine.cpu.x[9] = 7u;
+    machine.cpu.x[2] = 11u;
+    assert(ans_machine_set_entry(&machine, code_address) == ANS_OK);
+    assert(ans_machine_start(&machine) == ANS_OK);
+    assert(ans_cpu_run(&machine, 16u, &executed) == ANS_CPU_YIELDED);
+    assert(machine.cpu.x[9] == 7u);
+    assert(machine.cpu.x[21] == 1u);
+    assert((machine.cpu.nzcv & 0x2u) != 0u);
+    assert((machine.cpu.nzcv & 0x4u) == 0u);
+    assert(executed == 6u);
+    ans_machine_destroy(&machine);
+}
+
+static void test_logical_bitfield_shift_and_multiply(void)
+{
+    struct ans_machine machine = {0};
+    const uint64_t guest_base = UINT64_C(0x40000000);
+    const uint64_t code_address = guest_base + 0x380u;
+    const uint32_t code[] = {
+        0xd2801ea0u, /* movz x0, #0xf5 */
+        0x92400c00u, /* and x0, x0, #0xf */
+        0xd2824681u, /* movz x1, #0x1234 */
+        0xd3777c21u, /* ubfiz x1, x1, #9, #32 */
+        0xd2820006u, /* movz x6, #0x1000 */
+        0xd2800082u, /* movz x2, #4 */
+        0x9ac224c0u, /* lsr x0, x6, x2 */
+        0xd28000e3u, /* movz x3, #7 */
+        0x9ac30802u, /* udiv x2, x0, x3 */
+        0x9b038042u, /* msub x2, x2, x3, x0 */
+        0xd2800197u, /* movz x23, #12 */
+        0xd28000a2u, /* movz x2, #5 */
+        0x9ba27ee2u, /* umull x2, w23, w2 */
+        0xd503205fu  /* wfe */
+    };
+    uint64_t executed = 0u;
+
+    assert(ans_machine_init_at(&machine, guest_base, 4096u) == ANS_OK);
+    write_code(&machine, code_address, code, sizeof(code) / sizeof(code[0]));
+    assert(ans_machine_set_entry(&machine, code_address) == ANS_OK);
+    assert(ans_machine_start(&machine) == ANS_OK);
+    assert(ans_cpu_run(&machine, 32u, &executed) == ANS_CPU_YIELDED);
+    assert(machine.cpu.x[0] == 0x100u);
+    assert(machine.cpu.x[1] == 0x246800u);
+    assert(machine.cpu.x[2] == 60u);
+    assert(executed == 14u);
+    ans_machine_destroy(&machine);
+}
+
+static void test_register_offset_memory_and_tbz(void)
+{
+    struct ans_machine machine = {0};
+    const uint64_t guest_base = UINT64_C(0x40000000);
+    const uint64_t code_address = guest_base + 0x400u;
+    const uint32_t code[] = {
+        0x362800e1u, /* tbz w1, #5, +28 */
+        0xd2800027u, /* movz x7, #1 (skipped) */
+        0xd2800047u,
+        0xd2800067u,
+        0xd2800087u,
+        0xd28000a7u,
+        0xd28000c7u,
+        0x38606883u, /* ldrb w3, [x4, x0] */
+        0x38216883u, /* strb w3, [x4, x1] */
+        0xd503205fu  /* wfe */
+    };
+    const uint8_t byte_value = 0x7bu;
+    uint8_t stored = 0u;
+    uint64_t executed = 0u;
+
+    assert(ans_machine_init_at(&machine, guest_base, 4096u) == ANS_OK);
+    write_code(&machine, code_address, code, sizeof(code) / sizeof(code[0]));
+    assert(ans_guest_memory_write(&machine, guest_base + 0x305u,
+                                  &byte_value, sizeof(byte_value)) == ANS_OK);
+    machine.cpu.x[0] = 5u;
+    machine.cpu.x[1] = 8u;
+    machine.cpu.x[4] = guest_base + 0x300u;
+    machine.cpu.x[1] = 8u; /* TBZ tests W1 bit 5; it remains clear. */
+    assert(ans_machine_set_entry(&machine, code_address) == ANS_OK);
+    assert(ans_machine_start(&machine) == ANS_OK);
+    assert(ans_cpu_run(&machine, 16u, &executed) == ANS_CPU_YIELDED);
+    assert(ans_guest_memory_read(&machine, guest_base + 0x308u,
+                                 &stored, sizeof(stored)) == ANS_OK);
+    assert(stored == byte_value);
+    assert(machine.cpu.x[7] == 0u);
+    assert(executed == 4u);
+    ans_machine_destroy(&machine);
+}
+
 static void test_unsupported_instruction_is_reported(void)
 {
     struct ans_machine machine = {0};
@@ -279,6 +384,9 @@ int main(void)
     test_unscaled_load_store_negative_offset();
     test_validated_elf_load_and_zero_fill();
     test_elf_loader_rejects_invalid_machine_and_ranges();
+    test_conditional_select_and_compare();
+    test_logical_bitfield_shift_and_multiply();
+    test_register_offset_memory_and_tbz();
     test_unsupported_instruction_is_reported();
     puts("PASS: aNS lifecycle, guest memory, AArch64 decode, execution and fault reporting.");
     return 0;
