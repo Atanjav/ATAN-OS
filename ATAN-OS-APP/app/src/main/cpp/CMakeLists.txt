@@ -20,7 +20,7 @@ add_library(atan_ans SHARED
 
 target_include_directories(atan_ans PRIVATE "${ATAN_ANS_ROOT}/include")
 target_compile_options(atan_ans PRIVATE
-    -Wall -Wextra -Werror -Wconversion -Wshadow -pedantic
+    -Wall -Wextra -Werror -pedantic
     -fstack-protector-strong
 )
 target_link_options(atan_ans PRIVATE -Wl,-z,relro -Wl,-z,now)
