@@ -44,7 +44,9 @@ public final class MainActivity extends Activity {
     private static final int WHITE = 0xFFF4F7FB;
     private static final int MUTED = 0xFFB5C2D1;
     private static final String TLS_PROVIDER = "content://org.atanos.controlcenter.tls/certificate";
-    private static final String DEFAULT_SERVER = "https://127.0.0.1:18765";
+    // The network port is an internal ATAN setting. Ordinary users choose a host only.
+    private static final int ATAN_SERVER_PORT = 18765;
+    private static final String DEFAULT_SERVER = "https://127.0.0.1:" + ATAN_SERVER_PORT;
 
     private LinearLayout content;
     private TextView status;
@@ -152,12 +154,15 @@ public final class MainActivity extends Activity {
     private void showLogin() {
         beginPage("تسجيل الدخول", "سجّل الدخول بحساب المستخدم العادي في ATAN Server");
         card("حدود التطبيق", "ATAN SO مخصص للمستخدم فقط. لا يحتوي أدوات إدارة ATAN OS أو حساب المالك أو تشغيل النواة أو إدارة الخادم.");
-        serverInput = field("عنوان خادم ATAN عبر HTTPS", server, false);
+        // Keep the full HTTPS endpoint internal; the port is never shown in ATAN SO.
+        serverInput = new EditText(this);
+        serverInput.setText(server);
         usernameInput = field("اسم المستخدم", "", false);
         passwordInput = field("كلمة المرور", "", true);
         action("اتصال وتسجيل الدخول", this::login);
+        action("إعداد عنوان الشبكة", this::showConnectionSettings);
         action("فحص اتصال الخادم", this::checkServer);
-        status.setText("الاتصال الافتراضي محلي على هذا الهاتف. يجب أن تكون خدمة الخادم قد شُغّلت من ATAN King Control.");
+        status.setText("الاتصال الافتراضي بخادم ATAN المحلي. إدارة الخادم والمنفذ تتم من ATAN King Control.");
     }
 
     private String cleanServer() throws Exception {
@@ -236,7 +241,7 @@ public final class MainActivity extends Activity {
     private void showHome() {
         beginPage("مساحة المستخدم", "مرحباً " + (username == null ? "بك" : username));
         card("نوع الحساب", "مستخدم عادي • لا توجد صلاحيات مالك أو إدارة.");
-        card("اتصال الخادم", server);
+        card("اتصال الخادم", describeServer());
         action("ملفي الشخصي", this::showProfile);
         action("طلباتي إلى مركز ATAN", this::loadRequests);
         action("إرسال طلب ميزة", () -> sendRequest("feature"));
@@ -260,31 +265,63 @@ public final class MainActivity extends Activity {
     }
 
     private void showConnectionSettings() {
-        beginPage("إعدادات الاتصال", "HTTPS مع تثبيت بصمة شهادة الخادم");
-        card("على الهاتف نفسه", "اترك حقل البصمة فارغاً؛ سيقرأ التطبيق شهادة ATAN العامة من ATAN King Control.");
-        card("على هاتف مستخدم آخر", "أدخل عنوان LAN للخادم وبصمة SHA-256 التي يعرضها مركز ATAN King Control. احصل على البصمة من المالك عبر قناة موثوقة.");
-        EditText endpoint = field("https://127.0.0.1:18765", server, false);
+        beginPage("إعداد اتصال ATAN", "اتصال HTTPS مع تثبيت بصمة شهادة الخادم");
+        card("على هذا الهاتف", "يُكتشف خادم ATAN المحلي تلقائياً عبر ATAN King Control. لا تحتاج إلى إدخال عنوان أو منفذ.");
+        card("على شبكة أخرى", "أدخل عنوان IP أو اسم المضيف فقط، دون رقم منفذ. يتحكم ATAN King Control في منفذ الخدمة داخلياً. احصل على بصمة SHA-256 من المالك عبر قناة موثوقة.");
+        final String currentHost = serverHost(server);
+        EditText host = field("عنوان IP أو اسم المضيف فقط", currentHost, false);
         String savedFingerprint = getPreferences(MODE_PRIVATE).getString("server_fingerprint", "");
         EditText fingerprint = field("بصمة SHA-256 (اختيارية، 64 خانة hex)", savedFingerprint, false);
-        action("حفظ إعدادات الاتصال", () -> {
-            String value = endpoint.getText().toString().trim().replaceAll("/+$", "");
+        action("حفظ إعداد الاتصال", () -> {
             try {
-                UserRolePolicy.validateServerBase(value);
+                String value = serverBaseForHost(host.getText().toString());
                 String pin = UserRolePolicy.normalizeFingerprint(fingerprint.getText().toString());
                 server = value;
+                if (serverInput != null) serverInput.setText(server);
                 getPreferences(MODE_PRIVATE).edit()
                         .putString("server", server)
                         .putString("server_fingerprint", pin)
                         .apply();
                 showHome();
                 status.setText(pin.isEmpty()
-                        ? "حُفظ العنوان. ستُستخدم شهادة ATAN من مركز التحكم على هذا الهاتف."
-                        : "حُفظ العنوان وبصمة الخادم المثبتة.");
+                        ? "حُفظ عنوان المضيف. ستُستخدم شهادة ATAN من مركز التحكم على هذا الهاتف."
+                        : "حُفظ عنوان المضيف وبصمة شهادة الخادم المثبّتة.");
             } catch (Exception error) {
                 status.setText("لم تُحفظ الإعدادات: " + safeMessage(error));
             }
         });
         action("عودة", this::showHome);
+    }
+
+    private String serverHost(String base) {
+        try { return new URL(base).getHost(); }
+        catch (Exception ignored) { return "127.0.0.1"; }
+    }
+
+    private String describeServer() {
+        String host = serverHost(server);
+        if ("127.0.0.1".equals(host) || "localhost".equalsIgnoreCase(host)
+                || "::1".equals(host) || "[::1]".equals(host)) {
+            return "الخادم المحلي — يديره ATAN King Control";
+        }
+        return "خادم ATAN على المضيف: " + host + " — المنفذ مضبوط من مركز الملك";
+    }
+
+    private String serverBaseForHost(String input) throws Exception {
+        String host = input == null ? "" : input.trim();
+        if (host.startsWith("https://")) host = host.substring("https://".length());
+        while (host.endsWith("/")) host = host.substring(0, host.length() - 1);
+        if (host.isEmpty() || host.contains("/") || host.contains("?")
+                || host.contains("#") || host.contains("@") || host.matches(".*\\\\s+.*")) {
+            throw new SecurityException("أدخل اسم المضيف أو عنوان IP فقط، دون مسار أو منفذ.");
+        }
+        if (host.contains(":") && !(host.startsWith("[") && host.endsWith("]"))) {
+            host = "[" + host + "]";
+        }
+        URL parsed = new URL("https://" + host + ":" + ATAN_SERVER_PORT);
+        String value = "https://" + parsed.getHost() + ":" + ATAN_SERVER_PORT;
+        UserRolePolicy.validateServerBase(value);
+        return value;
     }
 
     private void checkServer() {
