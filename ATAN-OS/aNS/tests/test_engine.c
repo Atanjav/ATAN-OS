@@ -611,9 +611,9 @@ static void test_virtio_mmio_block_read_write_flush(void)
     build_virtio_header(header_bytes, 0u, 1u);
     assert(ans_guest_memory_write(&machine, header, header_bytes, sizeof(header_bytes)) == ANS_OK);
     put_le16(used_index_bytes, 0u);
-    assert(ans_guest_memory_write(&machine, avail + 2u, used_index_bytes, sizeof(used_index_bytes)) == ANS_OK);
-    put_le16(used_index_bytes, 1u);
     assert(ans_guest_memory_write(&machine, avail + 4u, used_index_bytes, sizeof(used_index_bytes)) == ANS_OK);
+    put_le16(used_index_bytes, 1u);
+    assert(ans_guest_memory_write(&machine, avail + 2u, used_index_bytes, sizeof(used_index_bytes)) == ANS_OK);
     assert(ans_guest_memory_write(&machine, used, (uint8_t[70]){0}, 70u) == ANS_OK);
 
     mmio_write32(&machine, mmio_base + 0x050u, 0u);
