@@ -17,6 +17,14 @@ val hasReleaseSigning = listOf(
 android {
     namespace = "org.atanos.mobile"
     compileSdk = 35
+    ndkVersion = "27.2.12479018"
+
+    externalNativeBuild {
+        cmake {
+            path = file("src/main/cpp/CMakeLists.txt")
+            version = "3.31.1"
+        }
+    }
 
     defaultConfig {
         applicationId = "org.atanos.system"
