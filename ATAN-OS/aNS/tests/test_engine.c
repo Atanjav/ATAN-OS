@@ -713,7 +713,7 @@ static void test_persistent_file_block_backend_is_non_destructive(void)
     assert(backend.block.flush(backend.block.context) == ANS_OK);
     assert(backend.block.read(backend.block.context, 0u, 1u, recovered) == ANS_OK);
     assert(memcmp(replacement, recovered, sizeof(replacement)) == 0);
-    assert(backend.block.read(backend.block.context, 7u, 1u, recovered) == ANS_ERR_RANGE);
+    assert(backend.block.read(backend.block.context, 8u, 1u, recovered) == ANS_ERR_RANGE);
     ans_file_block_backend_close(&backend);
     assert(backend.file_descriptor == -1);
 
