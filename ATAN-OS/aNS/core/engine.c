@@ -575,7 +575,7 @@ static enum ans_status execute_conditional_select(struct ans_machine *machine,
                                                   uint64_t pc)
 {
     bool is_64 = (instruction >> 31) != 0u;
-    unsigned operation = (instruction >> 30) & 3u;
+    unsigned operation = (((instruction >> 30) & 1u) << 1) | ((instruction >> 10) & 1u);
     unsigned rm = (instruction >> 16) & 31u;
     unsigned condition = (instruction >> 12) & 0x0fu;
     unsigned rn = (instruction >> 5) & 31u;
