@@ -30,7 +30,7 @@ import java.util.Locale;
 
 /** Owner-gated, digest-checked self-update flow for the separate King Control APK. */
 public final class KingOtaUpdater {
-    private static final String API = "https://api.github.com/repos/Atanjav/atan-done-android";
+    private static final String API = "https://api.github.com/repos/Atanjav/ATAN-OS";
     private KingOtaUpdater() {}
 
     public static void checkAndInstall(Activity activity, TextView status, String token, boolean owner) {
