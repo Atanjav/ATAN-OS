@@ -13,6 +13,7 @@ enum ans_status {
     ANS_ERR_MEMORY,
     ANS_ERR_ALIGNMENT,
     ANS_ERR_UNSUPPORTED,
+    ANS_ERR_FORMAT,
     ANS_CPU_YIELDED,
     ANS_CPU_HALTED
 };
