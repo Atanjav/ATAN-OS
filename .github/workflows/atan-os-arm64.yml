@@ -7,6 +7,7 @@ on:
     paths:
       - "ATAN-OS/Makefile"
       - "ATAN-OS/kernel/**"
+      - "ATAN-OS/aNS/**"
       - "ATAN-OS/services/**"
       - "ATAN-OS/tests/**"
       - "ATAN-OS/tools/**"
