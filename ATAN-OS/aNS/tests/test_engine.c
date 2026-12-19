@@ -97,7 +97,7 @@ static void test_adrp_and_add_sp(void)
     const uint32_t code[] = {
         0xd0000006u, /* adrp x6, current_page + 2 pages */
         0x910000d1u, /* add x17, x6, #0 */
-        0x9100003fu, /* add sp, x1, #0 */
+        0x910000dfu, /* add sp, x6, #0 */
         0xd503205fu  /* wfe */
     };
     uint64_t executed = 0u;
