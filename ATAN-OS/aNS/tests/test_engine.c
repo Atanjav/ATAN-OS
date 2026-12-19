@@ -1,5 +1,6 @@
 #include <ans/engine.h>
 #include <ans/elf_loader.h>
+#include <ans/pl011.h>
 
 #include <assert.h>
 #include <stdio.h>
@@ -421,6 +422,49 @@ static void test_address_mapped_mmio_from_cpu(void)
     ans_machine_destroy(&machine);
 }
 
+struct uart_capture {
+    char bytes[64];
+    size_t length;
+};
+
+static void capture_uart_output(void *context, char character)
+{
+    struct uart_capture *capture = (struct uart_capture *)context;
+    if (capture->length < sizeof(capture->bytes))
+        capture->bytes[capture->length++] = character;
+}
+
+static void test_pl011_uart_mmio_from_cpu(void)
+{
+    struct ans_machine machine = {0};
+    struct ans_pl011 uart;
+    struct uart_capture capture = {0};
+    const uint64_t guest_base = UINT64_C(0x40000000);
+    const uint64_t uart_base = UINT64_C(0x09000000);
+    const uint64_t code_address = guest_base + 0x580u;
+    const uint32_t code[] = {
+        0xd2800820u, /* movz x0, #'A' */
+        0xb9000020u, /* str w0, [x1, #0] -> UART DR */
+        0xb9401822u, /* ldr w2, [x1, #0x18] -> UART FR */
+        0xd503205fu  /* wfe */
+    };
+    uint64_t executed = 0u;
+
+    assert(ans_machine_init_at(&machine, guest_base, 4096u) == ANS_OK);
+    assert(ans_pl011_attach(&machine, &uart, uart_base,
+                            capture_uart_output, &capture) == ANS_OK);
+    write_code(&machine, code_address, code, sizeof(code) / sizeof(code[0]));
+    machine.cpu.x[1] = uart_base;
+    assert(ans_machine_set_entry(&machine, code_address) == ANS_OK);
+    assert(ans_machine_start(&machine) == ANS_OK);
+    assert(ans_cpu_run(&machine, 8u, &executed) == ANS_CPU_YIELDED);
+    assert(capture.length == 1u && capture.bytes[0] == 'A');
+    assert(uart.transmitted_characters == 1u);
+    assert(machine.cpu.x[2] == ((1u << 7) | (1u << 4)));
+    assert(executed == 4u);
+    ans_machine_destroy(&machine);
+}
+
 static void test_unsupported_instruction_is_reported(void)
 {
     struct ans_machine machine = {0};
@@ -452,6 +496,7 @@ int main(void)
     test_logical_bitfield_shift_and_multiply();
     test_register_offset_memory_and_tbz();
     test_address_mapped_mmio_from_cpu();
+    test_pl011_uart_mmio_from_cpu();
     test_unsupported_instruction_is_reported();
     puts("PASS: aNS lifecycle, guest memory, AArch64 decode, execution and fault reporting.");
     return 0;
