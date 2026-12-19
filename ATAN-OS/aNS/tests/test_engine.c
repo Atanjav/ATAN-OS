@@ -617,17 +617,17 @@ static void test_virtio_mmio_block_read_write_flush(void)
     assert(ans_guest_memory_write(&machine, used, (uint8_t[70]){0}, 70u) == ANS_OK);
 
     mmio_write32(&machine, mmio_base + 0x050u, 0u);
+    assert(ans_guest_memory_read(&machine, status, &status_byte, 1u) == ANS_OK);
     assert(ans_guest_memory_read(&machine, data, received, sizeof(received)) == ANS_OK);
     if (memcmp(received, disk.sectors[1], sizeof(received)) != 0) {
         size_t mismatch = 0u;
         while (mismatch < sizeof(received)
                 && received[mismatch] == disk.sectors[1][mismatch]) ++mismatch;
-        fprintf(stderr, "VirtIO read mismatch at %zu: guest=0x%02x backend=0x%02x reads=%u status=0x%02x\\n",
+        fprintf(stderr, "VirtIO read mismatch at %zu: guest=0x%02x backend=0x%02x reads=%u status=0x%02x avail=%u used=%u\\n",
                 mismatch, received[mismatch], disk.sectors[1][mismatch],
-                disk.reads, status_byte);
+                disk.reads, status_byte, virtio.last_available_index, virtio.last_used_index);
     }
     assert(memcmp(received, disk.sectors[1], sizeof(received)) == 0);
-    assert(ans_guest_memory_read(&machine, status, &status_byte, 1u) == ANS_OK);
     assert(status_byte == 0u && disk.reads == 1u);
     assert(ans_guest_memory_read(&machine, used + 2u, used_index_bytes, 2u) == ANS_OK);
     assert((uint16_t)((uint16_t)used_index_bytes[0] | ((uint16_t)used_index_bytes[1] << 8)) == 1u);
