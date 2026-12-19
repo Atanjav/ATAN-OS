@@ -1,4 +1,5 @@
 #include <ans/engine.h>
+#include <ans/elf_loader.h>
 
 #include <assert.h>
 #include <stdio.h>
@@ -167,6 +168,90 @@ static void test_unscaled_load_store_negative_offset(void)
     ans_machine_destroy(&machine);
 }
 
+static void put_le16(uint8_t *p, uint16_t value)
+{
+    p[0] = (uint8_t)value;
+    p[1] = (uint8_t)(value >> 8);
+}
+
+static void put_le32(uint8_t *p, uint32_t value)
+{
+    p[0] = (uint8_t)value;
+    p[1] = (uint8_t)(value >> 8);
+    p[2] = (uint8_t)(value >> 16);
+    p[3] = (uint8_t)(value >> 24);
+}
+
+static void put_le64(uint8_t *p, uint64_t value)
+{
+    put_le32(p, (uint32_t)value);
+    put_le32(p + 4u, (uint32_t)(value >> 32));
+}
+
+static void make_minimal_aarch64_elf(uint8_t image[128], uint64_t guest_base)
+{
+    const uint64_t entry = guest_base + 0x100u;
+    memset(image, 0, 128u);
+    image[0] = 0x7fu; image[1] = 'E'; image[2] = 'L'; image[3] = 'F';
+    image[4] = 2u; image[5] = 1u; image[6] = 1u;
+    put_le16(image + 16u, 2u);       /* ET_EXEC */
+    put_le16(image + 18u, 183u);     /* EM_AARCH64 */
+    put_le32(image + 20u, 1u);
+    put_le64(image + 24u, entry);
+    put_le64(image + 32u, 64u);
+    put_le16(image + 52u, 64u);
+    put_le16(image + 54u, 56u);
+    put_le16(image + 56u, 1u);
+    put_le32(image + 64u, 1u);       /* PT_LOAD */
+    put_le32(image + 68u, 5u);       /* PF_R | PF_X */
+    put_le64(image + 72u, 120u);     /* p_offset */
+    put_le64(image + 80u, entry);    /* p_vaddr */
+    put_le64(image + 88u, entry);    /* p_paddr */
+    put_le64(image + 96u, 4u);       /* p_filesz */
+    put_le64(image + 104u, 12u);     /* p_memsz */
+    put_le64(image + 112u, 4u);      /* p_align */
+    put_le32(image + 120u, 0xd503201fu); /* NOP */
+}
+
+static void test_validated_elf_load_and_zero_fill(void)
+{
+    struct ans_machine machine = {0};
+    const uint64_t guest_base = UINT64_C(0x40000000);
+    uint8_t image[128];
+    uint8_t loaded[12];
+    uint64_t entry = 0u;
+
+    make_minimal_aarch64_elf(image, guest_base);
+    assert(ans_machine_init_at(&machine, guest_base, 4096u) == ANS_OK);
+    assert(ans_machine_load_elf(&machine, image, sizeof(image), &entry) == ANS_OK);
+    assert(entry == guest_base + 0x100u);
+    assert(machine.cpu.pc == entry);
+    memset(loaded, 0xff, sizeof(loaded));
+    assert(ans_guest_memory_read(&machine, entry, loaded, sizeof(loaded)) == ANS_OK);
+    assert(loaded[0] == 0x1fu && loaded[1] == 0x20u
+            && loaded[2] == 0x03u && loaded[3] == 0xd5u);
+    for (size_t i = 4u; i < sizeof(loaded); ++i) assert(loaded[i] == 0u);
+    ans_machine_destroy(&machine);
+}
+
+static void test_elf_loader_rejects_invalid_machine_and_ranges(void)
+{
+    struct ans_machine machine = {0};
+    const uint64_t guest_base = UINT64_C(0x40000000);
+    uint8_t image[128];
+    uint8_t original[128];
+
+    make_minimal_aarch64_elf(image, guest_base);
+    assert(ans_machine_init_at(&machine, guest_base, 4096u) == ANS_OK);
+    memcpy(original, image, sizeof(image));
+    put_le16(image + 18u, 62u); /* x86-64, not AArch64 */
+    assert(ans_machine_load_elf(&machine, image, sizeof(image), NULL) == ANS_ERR_FORMAT);
+    memcpy(image, original, sizeof(image));
+    put_le64(image + 104u, 0x2000u); /* PT_LOAD exceeds guest RAM */
+    assert(ans_machine_load_elf(&machine, image, sizeof(image), NULL) == ANS_ERR_RANGE);
+    ans_machine_destroy(&machine);
+}
+
 static void test_unsupported_instruction_is_reported(void)
 {
     struct ans_machine machine = {0};
@@ -192,6 +277,8 @@ int main(void)
     test_adrp_and_add_sp();
     test_shifted_arithmetic_and_unsigned_branch();
     test_unscaled_load_store_negative_offset();
+    test_validated_elf_load_and_zero_fill();
+    test_elf_loader_rejects_invalid_machine_and_ranges();
     test_unsupported_instruction_is_reported();
     puts("PASS: aNS lifecycle, guest memory, AArch64 decode, execution and fault reporting.");
     return 0;
